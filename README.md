@@ -112,6 +112,12 @@ for both configurations.
 
 Explore the effects of the Milanković cycles through five guided [educational experiments](docs/LEARNING-EXAMPLES.md) designed for independent study and classroom demonstrations.
 
+## Scientific Foundations
+
+MiLaS uses established principles of Keplerian orbital mechanics, solar geometry, and top-of-atmosphere insolation.
+
+The [Scientific Background](docs/SCIENTIFIC-BACKGROUND.md) provides a detailed description of the mathematical foundations, model assumptions, numerical methods, scientific validation, and references.
+
 ## Scope and Limitations
 
 MiLaS calculates incoming solar radiation at the top of the atmosphere, not the
@@ -176,20 +182,3 @@ GCC source are included in the archive under `LICENSES/GNU-LGPL-2.1.txt` and
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the
 [LGPL section 6 additional permission](LGPL-2.1-Section-6-Additional-Permission.md).
 <!-- platform:linux:end -->
-
-## Scientific Foundations
-
-MiLaS uses established principles of Keplerian orbital mechanics, solar geometry,
-and top-of-atmosphere insolation.
-
-Selected scientific references:
-
-- Berger, A. L. (1978). Long-Term Variations of Daily Insolation and Quaternary
-  Climatic Changes. *Journal of the Atmospheric Sciences*, 35(12), 2362–2367.
-- Kopp, G., & Lean, J. L. (2011). A New, Lower Value of Total Solar Irradiance:
-  Evidence and Climate Significance. *Geophysical Research Letters*, 38, L01706.
-  [DOI](https://doi.org/10.1029/2010GL045777)
-- Hays, J. D., Imbrie, J., & Shackleton, N. J. (1976). Variations in the Earth's
-  Orbit: Pacemaker of the Ice Ages. *Science*, 194(4270), 1121–1132.
-  [DOI](https://doi.org/10.1126/science.194.4270.1121)
-- [NASA JPL — Approximate Positions of the Planets](https://ssd.jpl.nasa.gov/planets/approx_pos.html).
