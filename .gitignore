@@ -1,7 +1,16 @@
+# Virtual environments
 .venv/
+.venv-xft/
+
+# Python caches and package metadata
 __pycache__/
+*.egg-info/
+
+# Tool caches
 .pytest_cache/
 .ruff_cache/
+
+# Build and release artifacts
 build/
 dist/
-*.egg-info/
+deliverables/
