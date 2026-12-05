@@ -162,6 +162,12 @@ for MiLaS by waldhengst. Credit: NASA Earth Observatory.
 [Original image source](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/).
 NASA is not affiliated with, and does not endorse or recommend, MiLaS.
 
+## Feedback
+
+Bug reports and scientific or documentation corrections are welcome via [GitHub Issues](https://github.com/waldhengst/MiLaS/issues).
+
+MiLaS is an independent educational project provided without guaranteed support or ongoing maintenance.
+
 ## License
 
 Original MiLaS project components that waldhengst is entitled to license
