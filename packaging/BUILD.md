@@ -1,4 +1,54 @@
-# Standalone Release Builds
+# Developer and Build Documentation
+
+This document covers running MiLaS from source, executing its test suite,
+building native standalone packages, and validating release archives.
+For end-user download and launch instructions, see the [README](../README.md).
+
+## Running from source
+
+Use Python 3.11 or newer with Tcl/Tk support and the `uv` project manager.
+On Linux, Tkinter may need to be installed separately for the selected Python
+interpreter (for example, `python3-tk` for distribution-provided Python).
+A graphical desktop environment is required to launch MiLaS.
+The platform-specific requirements below apply to native release builds,
+not to ordinary source execution.
+
+Run the following commands from the project root (the directory containing
+`pyproject.toml` and `uv.lock`).
+
+1. Set up the project environment, including its development dependencies:
+
+   ```bash
+   uv sync --locked
+   ```
+
+2. Launch MiLaS:
+
+   ```bash
+   uv run --no-sync milas
+   ```
+
+   Alternatively, launch the application module directly:
+
+   ```bash
+   uv run --no-sync python -m milas.app
+   ```
+
+## Running tests
+
+After setting up the project environment as described above, run the test
+suite from the project root:
+
+```bash
+uv run --no-sync pytest
+```
+
+The tests cover the scientific model, selected GUI behavior, packaging
+configuration, and release staging and validation. Passing the test suite
+is not a substitute for testing the actual standalone packages on their
+respective target operating systems.
+
+## Standalone release builds
 
 MiLaS is a Tkinter desktop application. Matplotlib embeds its plots using the
 TkAgg canvas. Python's `tkinter` module is part of the standard library, while
@@ -16,7 +66,7 @@ Build tools are pinned separately from application runtime dependencies in
 `requirements-build-*.txt`. The application runtime is synchronized from
 `uv.lock`.
 
-## Linux x86_64
+### Linux x86_64
 
 Build locally on Linux Mint 21.3 or Ubuntu 22.04 x86_64 (glibc 2.35), the
 supported oldest Linux baseline. Nuitka does not bundle glibc, so building on a
@@ -142,7 +192,7 @@ cd MiLaS-linux-x86_64
 The host still needs a compatible Linux desktop stack, graphics drivers, and
 system libraries used by Tcl/Tk and Matplotlib.
 
-## Windows x86_64
+### Windows x86_64
 
 Build on Windows 10/11 x64 or Windows Server 2022 x64 with the Visual Studio
 C++ build tools (`dumpbin.exe`) available on `PATH`. Run from PowerShell in the
@@ -257,6 +307,8 @@ been met. Confirm applicable source, attribution, redistribution, and
 third-party terms for each platform package before distributing it. The
 standalone packages remain separate from the source ZIP.
 
+## Manual release testing
+
 After each native build, test its archive on a clean target machine or VM that
 has neither Python nor uv installed. Extract it outside the source checkout;
 launch it; verify both globe textures load; exercise the orbit, comparison
@@ -265,3 +317,30 @@ confirm slider release redraws once; and test SPACE pause/resume and globe
 rotation. Also confirm the Tcl/Tk runtime files and license are present in the
 archive. Linux and Windows release builds are platform-specific and must be
 built and tested on their respective operating systems.
+
+## Validating existing release archives
+
+The archive validator can also be run against existing release packages
+without rebuilding them. Use the validator from the source revision matching
+the release being checked. Run the following commands from the project root,
+using a compatible Python environment and adjusting the archive paths if
+necessary.
+
+Linux archive:
+
+```bash
+python packaging/verify_release_archive.py \
+  deliverables/MiLaS-linux-x86_64.tar.gz MiLaS-linux-x86_64
+```
+
+Windows archive (PowerShell):
+
+```powershell
+python packaging/verify_release_archive.py deliverables/MiLaS-windows-x64.zip MiLaS-windows-x64
+```
+
+The second argument is the expected top-level directory inside the archive.
+This check examines the archived payload and its license and provenance
+evidence; it does not compile or launch the application. Successful archive
+validation does not replace platform-specific launch tests, security checks,
+or confirmation of applicable redistribution rights.
