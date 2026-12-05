@@ -8,7 +8,8 @@ For end-user download and launch instructions, see the [README](../README.md).
 
 Use Python 3.11 or newer with Tcl/Tk support and the `uv` project manager.
 On Linux, Tkinter may need to be installed separately for the selected Python
-interpreter (for example, `python3-tk` for distribution-provided Python).
+interpreter. Use the appropriate packages for your distribution and Python
+installation.
 A graphical desktop environment is required to launch MiLaS.
 The platform-specific requirements below apply to native release builds,
 not to ordinary source execution.
@@ -68,10 +69,22 @@ Build tools are pinned separately from application runtime dependencies in
 
 ### Linux x86_64
 
-Build locally on Linux Mint 21.3 or Ubuntu 22.04 x86_64 (glibc 2.35), the
-supported oldest Linux baseline. Nuitka does not bundle glibc, so building on a
-newer system can make the binary incompatible with Mint 21.3. The script checks
-the architecture and glibc before building.
+Build on an x86_64 Linux system that meets the following requirements:
+
+- glibc 2.35 (the exact version required by the current build script).
+- `dpkg-query` and the corresponding package ownership, version, and copyright
+  metadata under `/usr/share/doc/` for native system library provenance.
+- A working native compiler toolchain, `uv`, and the required system tools,
+  including `curl`, `sha256sum`, `tar`, `readelf`, `ldd`, and `ldconfig`.
+- A graphical environment and the Python/Tk setup described below.
+
+Nuitka does not bundle glibc. The pinned build baseline helps preserve
+compatibility with older glibc-based Linux systems. The script checks the
+architecture and exact glibc version before building. The current native
+provenance checks require compatible dpkg package metadata; native builds on
+other package-management systems are not currently supported by this workflow.
+These build requirements do not imply that end users must use the same Linux
+distribution.
 
 The Linux build uses the tested pyenv interpreter at
 `$HOME/.pyenv/versions/3.12.14/bin/python`. Before running the build, verify that
@@ -85,10 +98,9 @@ pyenv installation as its base interpreter. Runtime sync, packaging
 dependencies, TkAgg validation, Nuitka, and license staging all run through
 `.venv-xft/bin/python`.
 
-On your Linux Mint 21.3 machine, from the extracted project directory, run:
+From the project root (the directory containing `pyproject.toml`), run:
 
 ```bash
-cd ~/MiLaS
 test -x "$HOME/.pyenv/versions/3.12.14/bin/python"
 bash packaging/build-linux.sh
 ```
@@ -105,9 +117,8 @@ staging notices. After tar creation, a Python archive-member validator checks
 the exact expected paths directly. This avoids a `tar | grep -q` false failure
 under shell `pipefail`.
 
-The build is manual and platform-specific. Run it on Linux Mint yourself, then
-inspect and test the resulting archive locally; this source ZIP does not
-contain a prebuilt Linux release. The script writes
+Run the build on a Linux system meeting the requirements above, then inspect
+and test the resulting archive locally. The script writes
 `deliverables/MiLaS-linux-x86_64.tar.gz`. It contains a
 `MiLaS-linux-x86_64/` folder with `MiLaS.bin`, the bundled runtime, assets,
 `README.md`, `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, the
