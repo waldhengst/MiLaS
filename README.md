@@ -108,6 +108,10 @@ distances at both solstices, including their differences.
 The chart displays annual mean TOA insolation in W/m² as a function of latitude
 for both configurations.
 
+## Learning Examples
+
+Explore the effects of the Milanković cycles through five guided [educational experiments](docs/LEARNING-EXAMPLES.md) designed for independent study and classroom demonstrations.
+
 ## Scope and Limitations
 
 MiLaS calculates incoming solar radiation at the top of the atmosphere, not the
