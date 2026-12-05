@@ -1,6 +1,8 @@
 # MiLaS — Milanković Lab for Solar Insolation
 
-*Explore Earth's orbit, seasons, and solar insolation.*
+<p align="center">
+  <img src="assets/branding/logo.png" alt="MiLaS — Explore Earth's orbit, seasons, and solar insolation." width="760">
+</p>
 
 MiLaS is an interactive scientific desktop application for exploring how Earth's
 orbital configuration affects the seasonal and geographical distribution of
@@ -9,6 +11,10 @@ enthusiasts, it helps make the Milanković cycles and their astronomical
 influence on Earth's climate more intuitive.
 
 **[Download MiLaS](https://github.com/waldhengst/MiLaS/releases)**
+
+<p align="center">
+  <img src="assets/screenshots/combined-effects.png" alt="MiLaS application showing the combined effects of orbital parameters.">
+</p>
 
 ## Features
 
@@ -84,6 +90,10 @@ configurations, showing the positions of the solstices, equinoxes, perihelion,
 and aphelion. Earth and its rotational axis are enlarged for visibility and are
 not drawn to scale.
 
+<p align="center">
+  <img src="assets/screenshots/orbital-visualization.png" alt="Comparison of Earth's orbital configurations and astronomical seasons.">
+</p>
+
 ### Seasonal globes
 
 The two globes show instantaneous top-of-atmosphere (TOA) insolation differences
@@ -98,22 +108,33 @@ The blue axis and **N** marker identify Earth's rotational axis and North Pole.
 
 Press **Space** to pause or resume the automatic Earth rotation.
 
+<p align="center">
+  <img src="assets/screenshots/seasonal-globes.png" alt="Instantaneous insolation differences at the northern summer and winter solstices.">
+</p>
+
 ### Comparison table
 
 The **Comparison vs Reference** table compares orbital parameters and Earth–Sun
 distances at both solstices, including their differences.
+
+<p align="center">
+  <img src="assets/screenshots/comparison-table.png" alt="Comparison of orbital parameters and Earth–Sun distances.">
+</p>
 
 ### Annual Mean Insolation
 
 The chart displays annual mean TOA insolation in W/m² as a function of latitude
 for both configurations.
 
+<p align="center">
+  <img src="assets/screenshots/annual-mean-insolation.png" alt="Annual mean insolation by latitude for the reference and comparison configurations.">
+</p>
+
 ## Learning Examples
 
 Explore the effects of the Milanković cycles through five guided [educational experiments](docs/LEARNING-EXAMPLES.md) designed for independent study and classroom demonstrations.
 
 ## Scientific Foundations
-
 MiLaS uses established principles of Keplerian orbital mechanics, solar geometry, and top-of-atmosphere insolation.
 
 The [Scientific Background](docs/SCIENTIFIC-BACKGROUND.md) provides a detailed description of the mathematical foundations, model assumptions, numerical methods, scientific validation, and references.
