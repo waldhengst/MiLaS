@@ -44,6 +44,10 @@ Solar irradiance varies inversely with the square of the Earth–Sun distance.
 The annual mean insolation increases slightly with eccentricity, but the
 seasonal differences are much more pronounced.
 
+<p align="center">
+  <img src="../assets/screenshots/eccentricity.png" alt="Experiment 1: changing eccentricity.">
+</p>
+
 </details>
 
 ## 2. Obliquity — Redistribution of solar insolation
@@ -78,6 +82,10 @@ the boundaries of polar day and polar night shift accordingly.
 In the annual mean chart, higher latitudes receive more insolation and the
 equatorial region receives less. Obliquity redistributes insolation without
 changing the global annual mean when eccentricity remains constant.
+
+<p align="center">
+  <img src="../assets/screenshots/obliquity.png" alt="Experiment 2: changing obliquity.">
+</p>
 
 </details>
 
@@ -117,6 +125,10 @@ mean at each latitude is independent of precession.
 With an almost circular orbit, the difference between perihelion and aphelion
 becomes small, so the seasonal insolation effect of precession becomes much
 weaker.
+
+<p align="center">
+  <img src="../assets/screenshots/precession.png" alt="Experiment 3: opposite precession phases.">
+</p>
 
 </details>
 
@@ -159,6 +171,10 @@ The two comparison configurations have essentially the same annual mean curve
 because only their precession differs. Both redistribute annual mean insolation
 towards higher latitudes relative to the reference, with an additional small
 increase in the global annual mean due to their greater eccentricity.
+
+<p align="center">
+  <img src="../assets/screenshots/combined-effects.png" alt="Experiment 4: Comparison A, increased eccentricity and obliquity with northern summer at perihelion.">
+</p>
 
 </details>
 
