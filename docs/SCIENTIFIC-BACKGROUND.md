@@ -90,7 +90,7 @@ MiLaS solves this equation using Newton iteration. The true anomaly and
 Earth–Sun distance follow from
 
 $$
-\nu = 2\operatorname{atan2}\left(\sqrt{1+e}\sin\frac{E}{2},\sqrt{1-e}\cos\frac{E}{2}\right),
+\nu = 2\mathrm{atan2}\left(\sqrt{1+e}\sin\frac{E}{2},\sqrt{1-e}\cos\frac{E}{2}\right),
 $$
 
 $$
@@ -164,7 +164,7 @@ rotation of Earth. Holding distance and declination constant during that
 rotation, the sunset hour angle is
 
 $$
-H_0 = \arccos\left[\operatorname{clip}(-\tan\varphi\tan\delta,-1,1)\right].
+H_0 = \arccos\left[\mathrm{clip}(-\tan\varphi\tan\delta,-1,1)\right].
 $$
 
 Clipping the argument accounts for polar night ($H_0=0$) and polar day
