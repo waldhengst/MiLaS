@@ -12,59 +12,6 @@ if (-not (Get-Command dumpbin.exe -ErrorAction SilentlyContinue)) {
     throw 'Build requires the Visual Studio C++ build tools with dumpbin.exe on PATH.'
 }
 
-function Get-MilasRedistCrtDirectories {
-    $found = [System.Collections.Generic.List[string]]::new()
-    $direct = @($env:MILAS_VC_REDIST_CRT_DIR, $env:VCToolsRedistDir) |
-        Where-Object { $_ -and (Test-Path $_ -PathType Container) }
-    foreach ($directory in $direct) {
-        $resolved = (Resolve-Path $directory).Path
-        if ((Test-Path (Join-Path $resolved 'msvcp140.dll') -PathType Leaf)) {
-            $found.Add($resolved)
-        }
-        $x64 = Join-Path $resolved 'x64'
-        if (Test-Path $x64 -PathType Container) {
-            Get-ChildItem -Path $x64 -Directory -Filter 'Microsoft.VC*.CRT' |
-                ForEach-Object { $found.Add($_.FullName) }
-        }
-    }
-
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (Test-Path $vswhere -PathType Leaf) {
-        $instances = & $vswhere -all -products '*' `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-            -property installationPath
-        foreach ($instance in $instances) {
-            $redistRoot = Join-Path $instance 'VC\Redist\MSVC'
-            if (-not (Test-Path $redistRoot -PathType Container)) { continue }
-            foreach ($versionDirectory in Get-ChildItem -Path $redistRoot -Directory) {
-                $x64 = Join-Path $versionDirectory.FullName 'x64'
-                if (Test-Path $x64 -PathType Container) {
-                    Get-ChildItem -Path $x64 -Directory -Filter 'Microsoft.VC*.CRT' |
-                        ForEach-Object { $found.Add($_.FullName) }
-                }
-            }
-        }
-    }
-
-    $found | Select-Object -Unique | Where-Object {
-        (Test-Path (Join-Path $_ 'msvcp140.dll') -PathType Leaf) -and
-        (Test-Path (Join-Path $_ 'vcruntime140.dll') -PathType Leaf) -and
-        (Test-Path (Join-Path $_ 'vcruntime140_1.dll') -PathType Leaf)
-    } | Sort-Object {
-        $versionDirectory = Split-Path (Split-Path $_ -Parent) -Parent
-        try { [version](Split-Path $versionDirectory -Leaf) }
-        catch { [version]'0.0' }
-    } -Descending
-}
-
-$RedistCandidates = @(Get-MilasRedistCrtDirectories)
-if (-not $RedistCandidates.Count) {
-    $where = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    throw "Could not locate an x64 Microsoft.VC*.CRT folder containing msvcp140.dll, vcruntime140.dll, and vcruntime140_1.dll. Install the Visual C++ build tools/REDIST component or set MILAS_VC_REDIST_CRT_DIR explicitly. Checked MILAS_VC_REDIST_CRT_DIR, VCToolsRedistDir, and Visual Studio instances discovered by vswhere at '$where'."
-}
-$RedistCrt = $RedistCandidates[0]
-Write-Output "Using Visual Studio REDIST CRT folder: $RedistCrt"
-
 $Build = Join-Path $Root 'build\deploy'
 $Dist = Join-Path $Build 'MiLaS.dist'
 $Release = Join-Path $Root 'build\release\MiLaS-windows-x64'
@@ -77,18 +24,27 @@ foreach ($Path in @($Build, $Release)) {
 New-Item -ItemType Directory -Path $Build -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $Root 'build\release') -Force | Out-Null
 
-uv python install 3.12.14
-uv sync --locked --python 3.12.14
+uv python install 3.12.16
+if ($LASTEXITCODE -ne 0) { throw "uv python install failed." }
+uv sync --locked --managed-python --python 3.12.16
+if ($LASTEXITCODE -ne 0) { throw "uv sync failed." }
+& .venv\Scripts\python.exe -c "import sys; sys.exit(0 if sys.version_info[:3] == (3, 12, 16) else 1)"
+if ($LASTEXITCODE -ne 0) { throw "Windows build requires CPython 3.12.16." }
 uv pip install --python .venv\Scripts\python.exe -r packaging\requirements-build-windows.txt
+if ($LASTEXITCODE -ne 0) { throw "Build dependency installation failed." }
 uv run --no-sync python -c "import tkinter; from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg; print('Tcl', tkinter.Tcl().eval('info patchlevel'), 'Tk', tkinter.TkVersion, 'TkAgg', FigureCanvasTkAgg.__name__)"
+if ($LASTEXITCODE -ne 0) { throw "Tkinter/TkAgg validation failed." }
 uv run --no-sync python -m nuitka packaging\MiLaS.py `
     --mode=standalone `
     --enable-plugin=tk-inter `
     --include-package-data=milas `
+    --include-distribution-metadata=milas `
+    --windows-icon-from-ico=packaging/MiLaS.ico `
     --output-dir="$Build" `
     --output-filename=MiLaS.exe `
     --windows-console-mode=disable `
     --quiet
+if ($LASTEXITCODE -ne 0) { throw "Nuitka build failed." }
 
 if (-not (Test-Path (Join-Path $Dist 'MiLaS.exe'))) {
     throw "Expected standalone executable missing: $Dist\MiLaS.exe"
@@ -110,28 +66,36 @@ foreach ($Pattern in @(
         throw "Nuitka did not stage a required NumPy native extension without the obsolete plugin: $Pattern"
     }
 }
-$RedistManifest = Join-Path $Build 'msvc-redist-manifest.json'
+$CrtManifest = Join-Path $Build 'windows-crt-manifest.json'
 uv run --no-sync python packaging\prepare_windows_crt.py $Dist `
-    --redist-dir $RedistCrt `
-    --manifest $RedistManifest `
+    --manifest $CrtManifest `
     --dumpbin (Get-Command dumpbin.exe).Source `
     --delvewheel (Join-Path $Root '.venv\Scripts\delvewheel.exe')
 if ($LASTEXITCODE -ne 0) {
-    throw 'NumPy CRT import rewrite or Visual Studio REDIST byte verification failed.'
+    throw 'NumPy CRT import rewrite or external-runtime verification failed.'
 }
 $NumpyCheck = Join-Path $Dist 'MiLaS.exe'
-& $NumpyCheck --verify-numpy-runtime
-if ($LASTEXITCODE -ne 0) {
-    throw 'NumPy import from the patched Nuitka standalone executable failed.'
+# Do not let Visual Studio or the build interpreter supply missing CRT DLLs via PATH.
+$SavedPath = $env:PATH
+try {
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $Probe = Start-Process -FilePath $NumpyCheck -ArgumentList '--verify-numpy-runtime' `
+        -WorkingDirectory $Dist -Wait -PassThru
+    if ($Probe.ExitCode -ne 0) {
+        throw 'NumPy runtime verification with the centrally installed CRT failed.'
+    }
+} finally {
+    $env:PATH = $SavedPath
 }
-Write-Output 'NumPy import verified through the patched Nuitka standalone executable.'
+Write-Output 'NumPy runtime verified without build-tool PATH entries.'
 if (Test-Path $Release) { Remove-Item $Release -Recurse -Force }
 New-Item -ItemType Directory -Path $Release -Force | Out-Null
 Copy-Item (Join-Path $Dist '*') $Release -Recurse -Force
 Copy-Item LICENSE, NOTICE $Release
 uv run --no-sync python packaging\stage_release_licenses.py $Dist $Release `
-    --python-source 'uv-managed CPython 3.12.14 (Astral python-build-standalone distribution)' `
-    --msvc-redist-manifest $RedistManifest
+    --python-source 'uv-managed CPython 3.12.16 (Astral python-build-standalone distribution)' `
+    --windows-crt-manifest $CrtManifest
+if ($LASTEXITCODE -ne 0) { throw "License staging failed." }
 $RequiredReleaseFiles = @(
     'BUNDLED_RUNTIME_INVENTORY.md',
     'LICENSES\Tcl-Tk-runtime-files.txt',
@@ -149,4 +113,5 @@ New-Item -ItemType Directory -Path (Split-Path $Archive) -Force | Out-Null
 if (Test-Path $Archive) { Remove-Item $Archive -Force }
 Compress-Archive -Path $Release -DestinationPath $Archive
 uv run --no-sync python packaging\verify_release_archive.py $Archive MiLaS-windows-x64
+if ($LASTEXITCODE -ne 0) { throw "Release archive validation failed." }
 Write-Output "Created $Archive"

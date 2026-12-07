@@ -60,9 +60,15 @@ Download the appropriate standalone archive from
 
 ### Windows
 
+MiLaS requires the latest supported Microsoft Visual C++ Redistributable (x64).
+If it is missing or outdated, install it directly from
+[Microsoft](https://aka.ms/vc14/vc_redist.x64.exe).
+
 1. Extract `MiLaS-windows-x64.zip`.
 2. Open the `MiLaS-windows-x64` folder.
 3. Launch `MiLaS.exe`.
+
+No Python installation is required.
 
 ## Exploring Orbital Configurations
 

@@ -14,10 +14,10 @@ if [[ "$glibc_version" != "2.35" ]]; then
     exit 1
 fi
 
-build_python="${HOME}/.pyenv/versions/3.12.14/bin/python"
+build_python="${HOME}/.pyenv/versions/3.12.16/bin/python"
 if [[ ! -x "$build_python" ]]; then
     echo "Required Python interpreter was not found or is not executable: $build_python" >&2
-    echo "Install Python 3.12.14 with Tk 8.6 and DejaVu Sans at that path before building." >&2
+    echo "Install Python 3.12.16 with Tk 8.6 and DejaVu Sans at that path before building." >&2
     exit 1
 fi
 if ! "$build_python" - <<'PY'
@@ -27,8 +27,8 @@ def fail(message):
     print(f"Linux build requires {message}.", file=sys.stderr)
     raise SystemExit(1)
 
-if sys.version_info[:3] != (3, 12, 14):
-    fail(f"Python 3.12.14; found {sys.version.split()[0]}")
+if sys.version_info[:3] != (3, 12, 16):
+    fail(f"Python 3.12.16; found {sys.version.split()[0]}")
 
 try:
     import tkinter
@@ -93,8 +93,8 @@ if Path(sys.base_prefix).resolve() != expected_base:
         f"expected {expected_base}, found {Path(sys.base_prefix).resolve()}"
     )
 tk_version = tuple(map(int, str(tkinter.TkVersion).split(".")[:2]))
-if sys.version_info[:3] != (3, 12, 14) or tk_version != (8, 6) or str(tk_font).casefold() != "dejavu sans":
-    raise SystemExit(".venv-xft must use Python 3.12.14, Tk 8.6, and TkDefaultFont DejaVu Sans")
+if sys.version_info[:3] != (3, 12, 16) or tk_version != (8, 6) or str(tk_font).casefold() != "dejavu sans":
+    raise SystemExit(".venv-xft must use Python 3.12.16, Tk 8.6, and TkDefaultFont DejaVu Sans")
 print(f"Tkinter uses Tcl {tkinter.Tcl().eval('info patchlevel')} / Tk {tkinter.TkVersion}")
 print(f"TkDefaultFont: {tk_font}")
 print(f"Matplotlib TkAgg backend: {FigureCanvasTkAgg.__name__}")
@@ -103,6 +103,7 @@ PY
     --mode=standalone \
     --enable-plugin=tk-inter \
     --include-package-data=milas \
+    --include-distribution-metadata=milas \
     --report="$build_dir/nuitka-report.xml" \
     --output-dir="$build_dir" \
     --output-filename=MiLaS.bin \
@@ -160,7 +161,7 @@ if ! printf '%s  %s\n' "$quadmath_source_sha256" "$quadmath_source" | sha256sum 
     exit 1
 fi
 "$build_env_python" packaging/stage_release_licenses.py "$dist_dir" "$release_dir" \
-    --python-source "local pyenv CPython 3.12.14 (machine-specific interpreter path omitted); OpenSSL resolved from its _ssl shared-library linkage" \
+    --python-source "local pyenv CPython 3.12.16 (machine-specific interpreter path omitted); OpenSSL resolved from its _ssl shared-library linkage" \
     --nuitka-report "$build_dir/nuitka-report.xml"
 unresolved_count="$("$build_env_python" - "$release_dir/BUNDLED_RUNTIME_INVENTORY.md" <<'PY'
 from pathlib import Path

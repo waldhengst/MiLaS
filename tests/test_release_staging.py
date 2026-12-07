@@ -1,4 +1,5 @@
 import hashlib
+import sys
 import importlib.util
 import json
 from email.message import Message
@@ -6,6 +7,10 @@ from pathlib import Path
 import tarfile
 import types
 import zipfile
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "packaging"))
 
 
 _STAGER_PATH = Path(__file__).parents[1] / "packaging" / "stage_release_licenses.py"
@@ -68,7 +73,7 @@ def test_platform_documentation_and_static_licenses_are_scoped(tmp_path):
     ):
         assert not (windows_licenses / name).exists()
         assert (linux_licenses / name).is_file()
-    assert (windows_licenses / "Microsoft-Visual-C-Redistributable-terms.md").is_file()
+    assert not (windows_licenses / "Microsoft-Visual-C-Redistributable-terms.md").exists()
     assert not (linux_licenses / "Microsoft-Visual-C-Redistributable-terms.md").exists()
 
 
@@ -121,8 +126,9 @@ def test_linux_kiwisolver_uses_verified_nuitka_source_when_payload_hash_changes(
     ) in rows[0]
 
 
-def test_windows_crt_preparation_patches_imports_and_copies_redist_bytes(
-    tmp_path, monkeypatch,
+@pytest.mark.parametrize("keep_alias", [False, True])
+def test_windows_crt_preparation_patches_imports_and_removes_runtime(
+    tmp_path, monkeypatch, keep_alias,
 ):
     dist = tmp_path / "dist"
     numpy_core = dist / "numpy" / "_core"
@@ -136,16 +142,14 @@ def test_windows_crt_preparation_patches_imports_and_copies_redist_bytes(
     (dist / "vcruntime140.dll").write_bytes(b"MZ old runtime fixture")
     (dist / "vcruntime140_1.dll").write_bytes(b"MZ old runtime support fixture")
 
-    redist = (
-        tmp_path / "VS" / "VC" / "Redist" / "MSVC" / "14.44.35211"
-        / "x64" / "Microsoft.VC143.CRT"
-    )
-    redist.mkdir(parents=True)
-    sources = {}
-    for name in _WINDOWS_CRT_PREP.CRT_FILES:
-        source = redist / name
-        source.write_bytes(f"MZ official REDIST bytes for {name}".encode())
-        sources[name] = source
+    # Also detect an arbitrarily renamed runtime DLL by PE OriginalFilename.
+    hidden = dist / "other.dll"
+    hidden.write_bytes(b"MZ renamed CRT fixture")
+    unrelated = dist / "libffi-8.dll"
+    unrelated.write_bytes(b"MZ unrelated native DLL fixture")
+    removed = [crt, dist / "vcruntime140.dll", dist / "vcruntime140_1.dll", hidden]
+    checked = []
+    monkeypatch.setattr(_WINDOWS_CRT_PREP, "_verify_system_crt", lambda stager, name, removed=None: checked.append(name))
 
     monkeypatch.setattr(_WINDOWS_CRT_PREP, "_stager_module", lambda: _STAGER)
     monkeypatch.setattr(
@@ -158,7 +162,7 @@ def test_windows_crt_preparation_patches_imports_and_copies_redist_bytes(
     )
     monkeypatch.setattr(_STAGER.sys, "platform", "win32")
     monkeypatch.setattr(_STAGER, "_windows_file_company_name", lambda _path: "Microsoft Corporation")
-    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda path: path.name)
+    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda path: "msvcp140.dll" if path == hidden or path == crt else path.name)
     monkeypatch.setattr(
         _STAGER, "_windows_file_product_version",
         lambda path: "14.40.33810.0" if "a4c2229" in path.name else "14.44.35211.0",
@@ -172,27 +176,54 @@ def test_windows_crt_preparation_patches_imports_and_copies_redist_bytes(
     def fake_run(command, **_kwargs):
         assert command[1:3] == ["replace-needed", str(pyd)]
         assert command[-2:] == [crt.name, "msvcp140.dll"]
-        dependency_map[pyd] = ["msvcp140.dll"]
+        dependency_map[pyd] = ["msvcp140.dll", crt.name] if keep_alias else ["msvcp140.dll"]
         pyd.write_bytes(b"MZ patched NumPy extension fixture")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(_WINDOWS_CRT_PREP, "_dependencies", fake_dependencies)
     monkeypatch.setattr(_WINDOWS_CRT_PREP.subprocess, "run", fake_run)
-    manifest = tmp_path / "build" / "redist.json"
+    manifest = tmp_path / "build" / "crt.json"
+    if keep_alias:
+        with pytest.raises(RuntimeError, match="CRT alias import remains"):
+            _WINDOWS_CRT_PREP.prepare(dist, manifest)
+        assert all(path.exists() for path in removed)
+        assert not manifest.exists()
+        return
     prepared = _WINDOWS_CRT_PREP.prepare(
-        dist, redist, manifest, dumpbin="dumpbin.exe", delvewheel="delvewheel.exe"
+        dist, manifest, dumpbin="dumpbin.exe", delvewheel="delvewheel.exe"
     )
 
     assert dependency_map[pyd] == ["msvcp140.dll"]
-    assert not crt.exists()
-    for name, relative in _WINDOWS_CRT_PREP.CRT_FILES.items():
-        target = dist / relative
-        assert target.read_bytes() == sources[name].read_bytes()
-        assert prepared["redist_files"][name]["sha256"] == prepared["redist_files"][name]["staged_sha256"]
-    assert "14.44.35211.0" == prepared["redist_files"]["msvcp140.dll"]["product_version"]
+    assert all(not path.exists() for path in removed)
+    assert unrelated.is_file()
+    assert set(checked) == {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+    assert set(prepared) == {"numpy_patched_modules", "checked_payloads"}
+    assert prepared["checked_payloads"] == {
+        p.relative_to(dist).as_posix(): _STAGER.sha256_file(p) for p in (pyd, unrelated)
+    }
     assert prepared["numpy_patched_modules"][0]["patched_sha256"] == _STAGER.sha256_file(pyd)
     assert manifest.is_file()
     assert "C:\\" not in manifest.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("system_version, expected_error", [
+    (None, "missing msvcp140.dll"), ("14.39.0.0", "is older than staged"),
+    ("14.40.0.0", None), ("14.51.0.0", None),
+])
+def test_system_crt_must_exist_and_not_be_older(tmp_path, monkeypatch, system_version, expected_error):
+    system = tmp_path / "System32" / "msvcp140.dll"
+    system.parent.mkdir()
+    removed = tmp_path / "bundled.dll"
+    removed.write_bytes(b"CRT fixture")
+    if system_version:
+        system.write_bytes(b"system CRT fixture")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(_STAGER, "_windows_file_product_version", lambda path: system_version if path == system else "14.40.0.0")
+    if expected_error:
+        with pytest.raises(RuntimeError, match=expected_error):
+            _WINDOWS_CRT_PREP._verify_system_crt(_STAGER, "msvcp140.dll", removed)
+    else:
+        _WINDOWS_CRT_PREP._verify_system_crt(_STAGER, "msvcp140.dll", removed)
 
 
 def test_windows_cpython_native_hashes_cover_dlls_and_interpreter_root(
@@ -202,7 +233,7 @@ def test_windows_cpython_native_hashes_cover_dlls_and_interpreter_root(
     dlls = base / "DLLs"
     dlls.mkdir(parents=True)
     extension = dlls / "_socket.pyd"
-    interpreter = base / "python312.dll"
+    interpreter = base / f"python{sys.version_info.major}{sys.version_info.minor}.dll"
     unrelated = dlls / "libffi-8.dll"
     extension.write_bytes(b"verified CPython extension")
     interpreter.write_bytes(b"verified CPython interpreter")
@@ -226,8 +257,9 @@ def test_windows_cpython_native_hashes_cover_dlls_and_interpreter_root(
     assert by_hash[_STAGER.sha256_file(unrelated)].component == "libffi"
 
 
+@pytest.mark.parametrize("pe_version, release_version", [("1.3.2", "1.3.2"), ("1.4", "1.4"), ("1.4.0.0", "1.4"), ("9.9.9", None)])
 def test_windows_vendor_runtime_dlls_need_exact_source_hash_and_terms(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, pe_version, release_version
 ):
     base = tmp_path / "managed-python"
     dlls = base / "DLLs"
@@ -249,7 +281,7 @@ def test_windows_vendor_runtime_dlls_need_exact_source_hash_and_terms(
     monkeypatch.setattr(
         _STAGER, "_windows_file_product_version",
         lambda path: {
-            "zlib1.dll": "1.3.1",
+            "zlib1.dll": pe_version,
             "vcruntime140.dll": "14.44.35211.0",
             "vcruntime140_1.dll": "14.44.35211.0",
         }.get(path.name),
@@ -263,50 +295,43 @@ def test_windows_vendor_runtime_dlls_need_exact_source_hash_and_terms(
         lambda path: "Microsoft Corporation" if path.name.startswith("vcruntime") else None,
     )
     classified = _STAGER._windows_runtime_library_provenance(
-        "uv-managed CPython 3.12.14 (Astral python-build-standalone distribution)"
+        "uv-managed CPython 3.12.16 (Astral python-build-standalone distribution)"
     )
-    assert len(classified) == 4
+    assert len(classified) == (2 if release_version else 1)
     libffi = classified[_STAGER.sha256_file(sources["libffi-8.dll"])]
     assert libffi.version == "Windows ABI 8; upstream release version not encoded"
     assert libffi.license == "MIT"
-    assert classified[_STAGER.sha256_file(sources["zlib1.dll"])].version == "1.3.1"
-    assert "14.44.35211.0" in classified[
-        _STAGER.sha256_file(sources["vcruntime140.dll"])
-    ].version
+    zlib_digest = _STAGER.sha256_file(sources["zlib1.dll"])
+    if release_version:
+        assert classified[zlib_digest].version == release_version
+        assert classified[zlib_digest].notice == f"LICENSES/zlib-{release_version}-LICENSE.txt"
+        assert (_STAGER.STATIC_LICENSES / f"zlib-{release_version}-LICENSE.txt").is_file()
+        assert zlib_digest in classified[zlib_digest].evidence
+    else:
+        assert zlib_digest not in classified
+    assert _STAGER.sha256_file(sources["vcruntime140.dll"]) not in classified
+    assert _STAGER.sha256_file(sources["vcruntime140_1.dll"]) not in classified
     assert classified[_STAGER.sha256_file(sources["libffi-8.dll"])].notice == (
         "LICENSES/libffi-LICENSE.txt"
     )
-    assert _STAGER.sha256_file(sources["zlib1.dll"]) in classified[
-        _STAGER.sha256_file(sources["zlib1.dll"])
-    ].evidence
-    terms = " ".join((
-        _STAGER.ROOT / "packaging/licenses/Microsoft-Visual-C-Redistributable-terms.md"
-    ).read_text(encoding="utf-8").split())
-    assert "licensed Visual Studio users" in terms
     assert "does not record the upstream release version" in libffi.evidence
 
 
-def test_windows_msvc_runtime_detection_uses_pe_identity_and_version(monkeypatch, tmp_path):
-    path = tmp_path / "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
-    path.write_bytes(b"MZ fixture")
-    monkeypatch.setattr(_STAGER.sys, "platform", "win32")
+@pytest.mark.parametrize("name", ["msvcp140.dll", "VCRUNTIME140_1.DLL", "msvcp140-" + "a" * 32 + ".dll", "ucrtbase.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "concrt140.dll", "vcomp140.dll", "msvcp140_2.dll", "msvcrt.dll", "atl140.dll", "mfc140u.dll"])
+def test_windows_crt_names_are_excluded(name, tmp_path, monkeypatch):
+    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda _: None)
+    assert _STAGER._is_windows_crt_payload(tmp_path / name)
+
+
+def test_windows_msvc_runtime_detection_uses_pe_original_filename(monkeypatch, tmp_path):
+    path = tmp_path / "unrelated-name.dll"
     monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda _: "msvcp140.dll")
-    monkeypatch.setattr(_STAGER, "_windows_file_company_name", lambda _: "Microsoft Corporation")
-    monkeypatch.setattr(_STAGER, "_windows_file_product_version", lambda _: "14.40.33810.0")
-
-    result = _STAGER._windows_microsoft_runtime_provenance(path, "numpy.libs/" + path.name)
-
-    assert result.component == "Microsoft Visual C++ Runtime"
-    assert result.version == "14.40.33810.0"
-    assert "OriginalFilename=msvcp140.dll" in result.evidence
-    assert "Visual Studio REDIST" in result.evidence
-    assert "packaged basename" in result.evidence
-
-    monkeypatch.setattr(_STAGER, "_windows_file_company_name", lambda _: "Other Corporation")
-    assert _STAGER._windows_microsoft_runtime_provenance(path, path.name) is None
+    assert _STAGER._is_windows_crt_payload(path)
+    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda _: "libffi-8.dll")
+    assert not _STAGER._is_windows_crt_payload(path)
 
 
-def test_numpy_wheel_msvcp140_record_gets_microsoft_provenance(monkeypatch, tmp_path):
+def test_numpy_wheel_msvcp140_record_is_not_given_numpy_license(monkeypatch, tmp_path):
     name = "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
     path = tmp_path / "numpy.libs" / name
     path.parent.mkdir()
@@ -330,14 +355,7 @@ def test_numpy_wheel_msvcp140_record_gets_microsoft_provenance(monkeypatch, tmp_
     monkeypatch.setattr(_STAGER, "_windows_file_company_name", lambda _: "Microsoft Corporation")
     monkeypatch.setattr(_STAGER, "_windows_file_product_version", lambda _: "14.40.33810.0")
 
-    provenance = _STAGER._python_provenance_index({"numpy"})[
-        _STAGER.sha256_file(path)
-    ]
-
-    assert provenance.component == "Microsoft Visual C++ Runtime"
-    assert provenance.version == "14.40.33810.0"
-    assert "OriginalFilename=msvcp140.dll" in provenance.evidence
-    assert "numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll" in provenance.evidence
+    assert _STAGER.sha256_file(path) not in _STAGER._python_provenance_index({"numpy"})
 
 
 def test_native_inventory_maps_openblas_and_kiwisolver_to_exact_notices(
@@ -405,59 +423,18 @@ def test_native_inventory_maps_openblas_and_kiwisolver_to_exact_notices(
         assert f"| `{path}` | Python distribution kiwisolver | 1.5.1 | BSD-3-Clause | LICENSES/Python/kiwisolver-1.5.1/LICENSE |" in row
 
 
-def test_native_inventory_records_exact_msvc_redist_source_and_hashes(
-    tmp_path, monkeypatch,
-):
+def test_native_inventory_rejects_bundled_msvc_runtime(tmp_path, monkeypatch):
     release = tmp_path / "release"
     licenses = release / "LICENSES"
     licenses.mkdir(parents=True)
-    payloads = {
-        "numpy.libs/msvcp140.dll": b"MZ redistributable msvcp",
-        "vcruntime140.dll": b"MZ redistributable vcruntime",
-        "vcruntime140_1.dll": b"MZ redistributable support runtime",
-    }
-    redist_files = {}
-    for relative, content in payloads.items():
-        path = release / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        name = Path(relative).name
-        digest = _STAGER.sha256_file(path)
-        version = "14.40.33810.0" if name == "msvcp140.dll" else "14.44.35211.0"
-        redist_files[name] = {
-            "product_version": version,
-            "sha256": digest,
-            "staged_sha256": digest,
-            "redist_source": "Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC143.CRT",
-        }
-    manifest_path = tmp_path / "redist-manifest.json"
-    manifest = {"redist_files": redist_files, "numpy_patched_modules": []}
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-
+    payload = release / "vcruntime140.dll"
+    payload.write_bytes(b"MZ runtime fixture")
     monkeypatch.setattr(_STAGER.sys, "platform", "win32")
-    monkeypatch.setattr(_STAGER, "native_payload_files", lambda _root: [release / item for item in payloads])
-    monkeypatch.setattr(_STAGER, "_nuitka_report_provenance", lambda *args: {})
+    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda _: "vcruntime140.dll")
     monkeypatch.setattr(_STAGER, "_native_provenance_index", lambda *args: {})
-    monkeypatch.setattr(_STAGER, "_elf_linkage_evidence", lambda *args: "")
-    monkeypatch.setattr(_STAGER, "_windows_file_company_name", lambda _path: "Microsoft Corporation")
-    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda path: path.name)
-    monkeypatch.setattr(
-        _STAGER, "_windows_file_product_version",
-        lambda path: "14.40.33810.0" if path.name == "msvcp140.dll" else "14.44.35211.0",
-    )
-
-    rows, unresolved = _STAGER.native_component_rows(
-        release, [], "CPython Windows", "OpenSSL 3.5.9", "fixture", "8.6.15", "8.6",
-        licenses, "0.1.0", msvc_redist_manifest=manifest_path,
-    )
-    assert not unresolved
-    assert len(rows) == 3
-    for row in rows:
-        assert "Microsoft Visual C++ Runtime" in row
-        assert "Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC143.CRT" in row
-        assert "source SHA-256" in row
-        assert "staged payload SHA-256" in row
-        assert "C:\\" not in row
+    monkeypatch.setattr(_STAGER, "_nuitka_report_provenance", lambda *args: {})
+    with pytest.raises(RuntimeError, match="Microsoft CRT payload must not be bundled"):
+        _STAGER.native_component_rows(release, [], "CPython Windows", "OpenSSL 3.5.10", "fixture", "8.6.15", "8.6.15", licenses, "1.0.0")
 
 
 def test_native_inventory_classifies_hash_changed_numpy_extension_from_record_manifest(
@@ -476,11 +453,7 @@ def test_native_inventory_classifies_hash_changed_numpy_extension_from_record_ma
     license_notice.parent.mkdir(parents=True)
     license_notice.write_text("NumPy license", encoding="utf-8")
     manifest = {
-        "redist_files": {
-            name: {"sha256": "a" * 64, "staged_sha256": "a" * 64,
-                  "product_version": "14.51.36247.0", "redist_source": "VS REDIST"}
-            for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
-        },
+        "checked_payloads": {payload.relative_to(release).as_posix(): patched_hash},
         "numpy_patched_modules": [{
             "archive_path": "numpy/_core/_multiarray_umath.pyd",
             "distribution": "numpy", "version": "2.5.4",
@@ -490,7 +463,7 @@ def test_native_inventory_classifies_hash_changed_numpy_extension_from_record_ma
             "new_import": "msvcp140.dll",
         }],
     }
-    manifest_path = tmp_path / "redist-manifest.json"
+    manifest_path = tmp_path / "crt-manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     provenance = _STAGER.NativeProvenance(
         "Python distribution numpy", "2.5.4", "BSD-3-Clause", 
@@ -499,6 +472,7 @@ def test_native_inventory_classifies_hash_changed_numpy_extension_from_record_ma
         "numpy/_core/_multiarray_umath.cp312-win_amd64.pyd",
     )
     monkeypatch.setattr(_STAGER.sys, "platform", "win32")
+    monkeypatch.setattr(_STAGER, "_windows_file_original_filename", lambda _: None)
     monkeypatch.setattr(_STAGER, "native_payload_files", lambda _root: [payload])
     monkeypatch.setattr(_STAGER, "_nuitka_report_provenance", lambda *args: {})
     monkeypatch.setattr(_STAGER, "_native_provenance_index", lambda *args: {source_hash: provenance})
@@ -507,7 +481,7 @@ def test_native_inventory_classifies_hash_changed_numpy_extension_from_record_ma
     rows, unresolved = _STAGER.native_component_rows(
         release, [("numpy", "2.5.4", "BSD-3-Clause")], "CPython Windows",
         "OpenSSL 3.5.9", "fixture", "8.6.15", "8.6", licenses, "0.1.0",
-        msvc_redist_manifest=manifest_path,
+        windows_crt_manifest=manifest_path,
     )
 
     assert not unresolved
@@ -517,6 +491,14 @@ def test_native_inventory_classifies_hash_changed_numpy_extension_from_record_ma
     assert patched_hash in row
     assert "msvcp140.dll" in row
     assert "UNRESOLVED" not in row
+    assert f"CRT exclusion audit SHA-256 {patched_hash}" in row
+    payload.write_bytes(b"changed after audit")
+    with pytest.raises(RuntimeError, match="CRT audit does not match"):
+        _STAGER.native_component_rows(
+            release, [("numpy", "2.5.4", "BSD-3-Clause")], "CPython Windows",
+            "OpenSSL 3.5.10", "fixture", "8.6.15", "8.6.15", licenses, "1.0.0",
+            windows_crt_manifest=manifest_path,
+        )
 
 
 def test_windows_archive_validator_accepts_record_verified_numpy_crt_rewrite(tmp_path):
@@ -527,14 +509,10 @@ def test_windows_archive_validator_accepts_record_verified_numpy_crt_rewrite(tmp
     payloads = {
         pyd_path: b"patched NumPy payload",
         pocketfft_path: b"patched PocketFFT payload",
-        "numpy.libs/msvcp140.dll": b"msvcp redistributable",
-        "vcruntime140.dll": b"vcruntime redistributable",
-        "vcruntime140_1.dll": b"vcruntime support redistributable",
     }
     with zipfile.ZipFile(archive, "w") as handle:
         for relative, data in payloads.items():
             handle.writestr(f"{root}/{relative}", data)
-        handle.writestr(f"{root}/LICENSES/Microsoft-Visual-C-Redistributable-terms.md", "terms")
         handle.writestr(f"{root}/LICENSES/Python/numpy-2.5.4/LICENSE.txt", "numpy")
     patched_hash = hashlib.sha256(payloads[pyd_path]).hexdigest()
     original_hash = "b" * 64
@@ -546,24 +524,13 @@ def test_windows_archive_validator_accepts_record_verified_numpy_crt_rewrite(tmp
             "LICENSES/Python/numpy-2.5.4/LICENSE.txt",
             "NumPy import table changed from msvcp140-0123456789abcdef0123456789abcdef.dll "
             f"to msvcp140.dll; original bytes match NumPy 2.5.4 RECORD entry {relative} "
-            f"with source SHA-256 {original_hash}; patched payload SHA-256 {patched_hash}",
-        ))
-    for relative in sorted(set(payloads) - {pyd_path, pocketfft_path}):
-        digest = hashlib.sha256(payloads[relative]).hexdigest()
-        rows.append((
-            f"`{relative}`", "Microsoft Visual C++ Runtime", "14.51.36247.0",
-            "Microsoft Visual C++ Redistributable terms",
-            "LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
-            "PE CompanyName=Microsoft Corporation; OriginalFilename="
-            f"{Path(relative).name}; ProductVersion=14.51.36247.0; "
-            "Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC145.CRT; "
-            f"source SHA-256 {digest}; staged payload SHA-256 {digest}",
+            f"with source SHA-256 {original_hash}; patched payload SHA-256 {patched_hash}; "
+            f"CRT exclusion audit SHA-256 {patched_hash}",
         ))
     actual_native = set(payloads)
     members = {
         f"{root}/{relative}" for relative in payloads
     } | {
-        f"{root}/LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
         f"{root}/LICENSES/Python/numpy-2.5.4/LICENSE.txt",
     }
     errors = []
@@ -582,7 +549,7 @@ def test_native_inventory_forwards_python_source_to_provenance_index(
     release.mkdir()
     payload = release / "libffi-8.dll"
     payload.write_bytes(b"MZ fixture payload")
-    source = "uv 0.13.6; preinstalled CPython 3.12.14"
+    source = "uv 0.13.6; preinstalled CPython 3.12.16"
     provenance = _STAGER.NativeProvenance(
         "libffi", "Windows ABI 8; upstream release version not encoded", "MIT",
         "LICENSES/libffi-LICENSE.txt", "fixture exact hash",
@@ -768,6 +735,7 @@ def test_stager_detects_platform_specific_openssl_filenames(tmp_path):
     assert len(found) == 2
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_stage_writes_required_inventory_and_openssl_license_files(tmp_path, monkeypatch):
     deployment = tmp_path / "MiLaS.dist"
     release = tmp_path / "release"
@@ -804,7 +772,7 @@ def test_stage_writes_required_inventory_and_openssl_license_files(tmp_path, mon
         },
     )
 
-    _STAGER.stage(deployment, release, "local pyenv CPython 3.12.14 at /build-host/python")
+    _STAGER.stage(deployment, release, "local pyenv CPython 3.12.16 at /build-host/python")
 
     assert (release / "BUNDLED_RUNTIME_INVENTORY.md").is_file()
     assert (release / "LICENSES" / "Tcl-Tk-runtime-files.txt").is_file()
@@ -818,7 +786,7 @@ def test_stage_writes_required_inventory_and_openssl_license_files(tmp_path, mon
     inventory = (release / "BUNDLED_RUNTIME_INVENTORY.md").read_text(encoding="utf-8")
     assert "OpenSSL runtime" in inventory
     assert _STAGER.ssl.OPENSSL_VERSION in inventory
-    assert "local pyenv CPython 3.12.14" in inventory
+    assert "local pyenv CPython 3.12.16" in inventory
     assert "Apache-2.0" in inventory
     assert "libssl.so.3" in inventory
     assert "/build-host" not in inventory
@@ -976,8 +944,8 @@ def test_nuitka_top_level_cpython_extensions_map_even_when_standalone_subdir_dif
     source_root.mkdir(parents=True)
     source_by_name = {}
     provenance = _STAGER.NativeProvenance(
-        "CPython runtime", "3.12.14", "PSF-2.0",
-        "LICENSES/Python-PSF-2.0-CPython-3.12.14.txt",
+        "CPython runtime", "3.12.16", "PSF-2.0",
+        "LICENSES/Python-PSF-2.0-CPython-3.12.16.txt",
         "Nuitka report source resolves to CPython standard-library extension",
     )
     modules = ("_ssl", "_hashlib", "_tkinter", "_ctypes", "_bz2", "_lzma")
@@ -1028,6 +996,7 @@ def test_nuitka_top_level_cpython_extensions_map_even_when_standalone_subdir_dif
     assert all("CPython runtime" in row and "PSF-2.0" in row for row in rows)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_system_library_hash_provenance_accepts_versioned_ldconfig_target(
     tmp_path, monkeypatch
 ):
@@ -1073,8 +1042,8 @@ def test_native_inventory_sanitizes_all_provenance_paths_and_records_elf_links(
     monkeypatch.setattr(
         _STAGER, "_nuitka_report_provenance",
         lambda *args: {"module:_ssl": _STAGER.NativeProvenance(
-            "CPython runtime", "3.12.14", "PSF-2.0",
-            "LICENSES/Python-PSF-2.0-CPython-3.12.14.txt",
+            "CPython runtime", "3.12.16", "PSF-2.0",
+            "LICENSES/Python-PSF-2.0-CPython-3.12.16.txt",
             "source was /build-host/python/lib-dynload/_ssl.so",
         )},
     )
@@ -1099,6 +1068,7 @@ def test_native_inventory_sanitizes_all_provenance_paths_and_records_elf_links(
     assert "[absolute path omitted]" in row
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_libquadmath_source_is_verified_and_overrides_numpy_aggregate_license(
     tmp_path, monkeypatch
 ):
@@ -1171,6 +1141,7 @@ def test_libquadmath_source_is_verified_and_overrides_numpy_aggregate_license(
     assert "SOURCE/gcc-8.5.0-28.el8_10.alma.1.src.rpm" in rows[0]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_libgfortran_source_and_inventory_are_separate_from_numpy(tmp_path, monkeypatch):
     release = tmp_path / "release"
     licenses = release / "LICENSES"
@@ -1305,7 +1276,7 @@ def test_linux_archive_requires_matching_libquadmath_source_and_hashes(
         f"- Archive-relative binary: `{binary_rel}`\n"
         f"- SHA-256 of this staged binary: `{binary_digest}`\n"
         f"- ELF build ID: `{_ARCHIVE_VALIDATOR.LIBQUADMATH_BUILD_ID}`\n",
-        encoding="utf-8",
+        encoding="utf-8", newline="\r\n",
     )
     inventory = (
         "# Bundled runtime inventory\n\n"
@@ -1391,7 +1362,7 @@ def test_linux_archive_requires_separate_verified_libgfortran_evidence(tmp_path,
         "- Source header: `libgfortran/runtime/error.c`, `COPYING3`, `COPYING.RUNTIME`.\n\n"
         f"### `{binary_rel}`\n\n- Archive-relative binary SHA-256: `{binary_digest}`\n"
         f"- ELF build ID: `{_ARCHIVE_VALIDATOR.LIBGFORTRAN_BUILD_ID}`\n",
-        encoding="utf-8",
+        encoding="utf-8", newline="\r\n",
     )
     inventory = (
         "# Bundled runtime inventory\n\n"
@@ -1421,6 +1392,7 @@ def test_linux_archive_requires_separate_verified_libgfortran_evidence(tmp_path,
         raise AssertionError("archive validator accepted libgfortran under NumPy metadata")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_elf_linkage_evidence_uses_archive_relative_paths(tmp_path, monkeypatch):
     release = tmp_path / "release"
     release.mkdir()
@@ -1446,6 +1418,7 @@ def test_elf_linkage_evidence_uses_archive_relative_paths(tmp_path, monkeypatch)
     assert str(tmp_path) not in evidence
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_system_package_provenance_uses_exact_elf_build_id_when_nuitka_patches_file(
     tmp_path, monkeypatch
 ):
@@ -1480,6 +1453,7 @@ def test_system_package_provenance_uses_exact_elf_build_id_when_nuitka_patches_f
     assert (tmp_path / "release" / provenance.notice).is_file()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux host staging/ELF/dpkg semantics")
 def test_dpkg_lookup_retries_usr_merged_target_and_reads_package_copyright(
     tmp_path, monkeypatch
 ):
@@ -1587,7 +1561,7 @@ def test_debian_copyright_parser_leaves_unknown_prose_unresolved(tmp_path):
 
 
 def test_nuitka_source_expands_sys_real_prefix_for_python_extensions(tmp_path, monkeypatch):
-    base = tmp_path / "python-3.12.14"
+    base = tmp_path / "python-3.12.16"
     source = base / "lib" / "python3.12" / "lib-dynload" / "_ssl.cpython-312-x86_64-linux-gnu.so"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"CPython extension fixture")
@@ -1605,7 +1579,7 @@ def test_nuitka_source_expands_sys_real_prefix_for_python_extensions(tmp_path, m
 def test_diagnostic_classifies_cpython_extension_from_report_and_binary_match(
     tmp_path, monkeypatch
 ):
-    base = tmp_path / "python-3.12.14"
+    base = tmp_path / "python-3.12.16"
     source = base / "lib" / "python3.12" / "lib-dynload" / "_ssl.cpython-312-x86_64-linux-gnu.so"
     source.parent.mkdir(parents=True)
     payload = b"\x7fELF CPython extension fixture"
@@ -1653,7 +1627,7 @@ def test_diagnostic_does_not_treat_dpkg_error_text_as_package(monkeypatch, tmp_p
             "stderr": f"dpkg-query: no path found matching pattern {path}",
         }]
 
-    monkeypatch.setattr(_STAGER, "_dpkg_package_lookup", no_owner)
+    monkeypatch.setattr(_DIAGNOSTIC.stager, "_dpkg_package_lookup", no_owner)
     owner = _DIAGNOSTIC._package_owner(tmp_path / "libunknown.so")
 
     assert owner["package"] is None
@@ -1715,7 +1689,7 @@ def test_archive_validator_still_rejects_unresolved_native_rows(tmp_path):
         raise AssertionError("archive validator accepted an unresolved native payload")
 
 
-def test_windows_validator_enforces_openblas_kiwisolver_and_msvc_evidence(tmp_path):
+def test_windows_validator_enforces_openblas_kiwisolver_and_external_crt(tmp_path):
     root = "MiLaS-windows-x64"
     native = {
         "MiLaS.exe": ("MiLaS standalone executable", "0.1.0", "PolyForm Noncommercial License 1.0.0", "LICENSE; NOTICE", "build output"),
@@ -1737,21 +1711,6 @@ def test_windows_validator_enforces_openblas_kiwisolver_and_msvc_evidence(tmp_pa
             "Python distribution kiwisolver", "1.5.1", "BSD-3-Clause",
             "LICENSES/Python/kiwisolver-1.5.1/LICENSE", "wheel hash match",
         ),
-        "vcruntime140.dll": (
-            "Microsoft Visual C++ Runtime", "14.44.35211.0",
-            "Microsoft Visual C++ Redistributable terms", "LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
-            "CompanyName=Microsoft Corporation; OriginalFilename=vcruntime140.dll; ProductVersion=14.44.35211.0; Microsoft Visual Studio 2022 REDIST; source SHA-256 abc",
-        ),
-        "vcruntime140_1.dll": (
-            "Microsoft Visual C++ Runtime", "14.44.35211.0",
-            "Microsoft Visual C++ Redistributable terms", "LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
-            "CompanyName=Microsoft Corporation; OriginalFilename=vcruntime140_1.dll; ProductVersion=14.44.35211.0; Microsoft Visual Studio 2022 REDIST; source SHA-256 def",
-        ),
-        "numpy.libs/msvcp140.dll": (
-            "Microsoft Visual C++ Runtime", "14.40.33810.0",
-            "Microsoft Visual C++ Redistributable terms", "LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
-            "CompanyName=Microsoft Corporation; OriginalFilename=msvcp140.dll; ProductVersion=14.40.33810.0; Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC143.CRT; source SHA-256; staged payload SHA-256",
-        ),
         "libffi-8.dll": (
             "libffi", "Windows ABI 8; upstream release version not encoded", "MIT",
             "LICENSES/libffi-LICENSE.txt", "PE image identifies ABI 8 but does not record the upstream release version",
@@ -1765,27 +1724,21 @@ def test_windows_validator_enforces_openblas_kiwisolver_and_msvc_evidence(tmp_pa
 
     def make_archive(
         path: Path, *, omit_lapack=False, malformed_kiwi=False,
-        hashed_msvcp=False, msvc_hash_mismatch=False,
+        forbidden_payload=None, patched_hash_mismatch=False, audit_hash_mismatch=False,
     ):
         lines = ["# Runtime inventory", "", _ARCHIVE_VALIDATOR.INVENTORY_HEADER,
                  "| --- | --- | --- | --- | --- | --- |"]
         fixture_native = dict(native)
-        if hashed_msvcp:
-            fixture_native["numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"] = native["numpy.libs/msvcp140.dll"]
-        payload_hash = hashlib.sha256(b"MZ fixture native file").hexdigest()
+        if forbidden_payload:
+            fixture_native[forbidden_payload] = ("Microsoft Visual C++ Runtime", "14.44.35211.0", "Microsoft Visual C++ Redistributable terms", "LICENSE", "fixture")
         for relative, values in fixture_native.items():
             component, version, license_name, notice, evidence = values
             if malformed_kiwi and relative == "kiwisolver/_cext.pyd":
                 license_name, notice = "==================", "LICENSES/Python/kiwisolver-1.5.1/"
-            if relative in {
-                "numpy.libs/msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-            }:
-                source_hash = "0" * 64 if msvc_hash_mismatch and relative == "numpy.libs/msvcp140.dll" else payload_hash
-                evidence = (
-                    f"CompanyName=Microsoft Corporation; OriginalFilename={relative.rsplit('/', 1)[-1]}; "
-                    f"ProductVersion={version}; Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC143.CRT; "
-                    f"source SHA-256 {source_hash}; staged payload SHA-256 {payload_hash}"
-                )
+            if patched_hash_mismatch and relative.startswith("numpy/_core/"):
+                evidence = evidence.replace(hashlib.sha256(b"MZ fixture native file").hexdigest(), "0" * 64)
+            audit_hash = "f" * 64 if audit_hash_mismatch and relative == "MiLaS.exe" else hashlib.sha256(b"MZ fixture native file").hexdigest()
+            evidence += f"; CRT exclusion audit SHA-256 {audit_hash}"
             lines.append(
                 f"| `{relative}` | {component} | {version} | {license_name} | {notice} | {evidence} |"
             )
@@ -1801,7 +1754,6 @@ def test_windows_validator_enforces_openblas_kiwisolver_and_msvc_evidence(tmp_pa
                 "LICENSES/Python/numpy-2.5.4/LICENSE.txt",
                 _ARCHIVE_VALIDATOR.WINDOWS_OPENBLAS_LICENSE,
                 _ARCHIVE_VALIDATOR.WINDOWS_LAPACK_LICENSE,
-                _ARCHIVE_VALIDATOR.WINDOWS_MSVCRT_TERMS,
             )
             for extra in extras:
                 if omit_lapack and extra == _ARCHIVE_VALIDATOR.WINDOWS_LAPACK_LICENSE:
@@ -1811,9 +1763,9 @@ def test_windows_validator_enforces_openblas_kiwisolver_and_msvc_evidence(tmp_pa
                 elif extra.endswith("Attribution.txt"):
                     body = lapack_text
                 elif extra == "README.md":
-                    body = "Windows release fixture\n"
+                    body = "Requires the Microsoft Visual C++ Redistributable (x64).\n"
                 elif extra == "THIRD_PARTY_NOTICES.md":
-                    body = "Windows runtime fixture; Visual Studio REDIST and OpenBLAS.\n"
+                    body = "Windows runtime fixture; external Microsoft runtime and OpenBLAS.\n"
                 else:
                     body = "fixture license"
                 handle.writestr(f"{root}/{extra}", body)
@@ -1842,23 +1794,21 @@ def test_windows_validator_enforces_openblas_kiwisolver_and_msvc_evidence(tmp_pa
     else:
         raise AssertionError("validator accepted the malformed kiwisolver license row")
 
-    hashed_msvcp_archive = tmp_path / "windows-hashed-msvcp.zip"
-    make_archive(hashed_msvcp_archive, hashed_msvcp=True)
-    try:
-        _ARCHIVE_VALIDATOR.validate_archive(hashed_msvcp_archive, root)
-    except RuntimeError as exc:
-        assert "Hash-named Microsoft CRT DLLs are not permitted" in str(exc)
-    else:
-        raise AssertionError("validator accepted a hash-named NumPy MSVC runtime DLL")
+    for name in ("numpy.libs/msvcp140-" + "a" * 32 + ".dll", "vcruntime140.dll", "nested/MSVCP140.DLL", "vc_redist.x64.exe", "concrt140.dll"):
+        forbidden = tmp_path / "windows-forbidden.zip"
+        make_archive(forbidden, forbidden_payload=name)
+        with pytest.raises(RuntimeError, match="Microsoft CRT payloads or installers are not permitted"):
+            _ARCHIVE_VALIDATOR.validate_archive(forbidden, root)
 
-    msvc_hash_mismatch_archive = tmp_path / "windows-msvc-hash-mismatch.zip"
-    make_archive(msvc_hash_mismatch_archive, msvc_hash_mismatch=True)
-    try:
-        _ARCHIVE_VALIDATOR.validate_archive(msvc_hash_mismatch_archive, root)
-    except RuntimeError as exc:
-        assert "Microsoft runtime DLL hash does not match its recorded REDIST source" in str(exc)
-    else:
-        raise AssertionError("validator accepted a Microsoft CRT source hash mismatch")
+    patched_hash_mismatch_archive = tmp_path / "windows-patched-hash-mismatch.zip"
+    make_archive(patched_hash_mismatch_archive, patched_hash_mismatch=True)
+    with pytest.raises(RuntimeError, match="NumPy CRT-patched extension hashes are incomplete or inconsistent"):
+        _ARCHIVE_VALIDATOR.validate_archive(patched_hash_mismatch_archive, root)
+
+    tampered = tmp_path / "windows-audit-hash-mismatch.zip"
+    make_archive(tampered, audit_hash_mismatch=True)
+    with pytest.raises(RuntimeError, match="CRT exclusion audit hash missing or inconsistent: MiLaS.exe"):
+        _ARCHIVE_VALIDATOR.validate_archive(tampered, root)
 
 
 def test_archive_validator_reads_windows_backslash_zip_members_without_weakening_checks(
@@ -1909,7 +1859,7 @@ def test_archive_validation_rejects_missing_referenced_license(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive, "r:gz") as source_tar:
             path.write_bytes(source_tar.extractfile(f"MiLaS-linux-x86_64/{relative}").read())
-    (release / "BUNDLED_RUNTIME_INVENTORY.md").write_text(inventory, encoding="utf-8")
+    (release / "BUNDLED_RUNTIME_INVENTORY.md").write_text(inventory, encoding="utf-8", newline="")
     (release / "LICENSE").write_text("license", encoding="utf-8")
     (release / "NOTICE").write_text("notice", encoding="utf-8")
     (release / "MiLaS.bin").write_bytes(b"\x7fELFfixture executable")
@@ -1923,3 +1873,18 @@ def test_archive_validation_rejects_missing_referenced_license(tmp_path):
         assert "Notice referenced by MiLaS.bin is missing" in str(exc)
     else:
         raise AssertionError("archive validator accepted a missing license notice")
+
+
+def test_staged_educational_documentation(tmp_path):
+    for platform in ("Linux", "Windows"):
+        release = tmp_path / platform
+        release.mkdir()
+        _STAGER.stage_platform_documentation(release, platform)
+        for name in _STAGER.EDUCATIONAL_RELEASE_FILES:
+            assert (release / name).read_bytes() == (_STAGER.ROOT / name).read_bytes()
+            assert name in _ARCHIVE_VALIDATOR.REQUIRED_FILES
+        for name in ("README.md", "THIRD_PARTY_NOTICES.md"):
+            assert "<!-- platform:" not in (release / name).read_text(encoding="utf-8")
+        assert "Matplotlib's bundled fonts" in (release / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        assert not (release / "assets/branding/future-design.png").exists()
+        assert not (release / "assets/branding/social-preview.png").exists()

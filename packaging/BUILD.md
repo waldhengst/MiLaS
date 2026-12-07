@@ -87,8 +87,8 @@ These build requirements do not imply that end users must use the same Linux
 distribution.
 
 The Linux build uses the tested pyenv interpreter at
-`$HOME/.pyenv/versions/3.12.14/bin/python`. Before running the build, verify that
-this interpreter is installed and reports Python 3.12.14, Tk 8.6, and
+`$HOME/.pyenv/versions/3.12.16/bin/python`. Before running the build, verify that
+this interpreter is installed and reports Python 3.12.16, Tk 8.6, and
 `TkDefaultFont` as DejaVu Sans. The build script checks these requirements and
 stops with an explanatory error if they are not met. It creates or reuses the
 project-local `.venv-xft` environment with that interpreter; `uv` does not
@@ -101,7 +101,7 @@ dependencies, TkAgg validation, Nuitka, and license staging all run through
 From the project root (the directory containing `pyproject.toml`), run:
 
 ```bash
-test -x "$HOME/.pyenv/versions/3.12.14/bin/python"
+test -x "$HOME/.pyenv/versions/3.12.16/bin/python"
 bash packaging/build-linux.sh
 ```
 
@@ -214,7 +214,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\packaging\build-windows.ps1
 ```
 
-The script synchronizes the locked CPython 3.12.14 environment, verifies the
+The script synchronizes the locked CPython 3.12.16 environment, verifies the
 Tkinter and TkAgg imports, enables Nuitka's `tk-inter` plugin, and creates a
 standalone folder. Nuitka's built-in package configuration collects NumPy and
 Matplotlib components without the deprecated NumPy plugin or redundant
@@ -230,44 +230,33 @@ License collection checks installed `importlib.metadata` file entries, the
 wheel `RECORD`, and Core Metadata `License-File` declarations; it prints a
 per-distribution count and fails with those details if no license text can be
 located.
-The Windows build needs a licensed Visual Studio x64 REDIST directory.
-`MILAS_VC_REDIST_CRT_DIR` is optional when the automatic search finds a
-suitable directory. The search checks `VCToolsRedistDir` and Visual Studio
-installations registered with `vswhere`. Set the variable if the search finds
-no suitable directory or if you intend to use a particular directory. The
-specified directory is added as a candidate; if several candidates are found,
-the script selects the highest MSVC directory version. Check the build output
-`Using Visual Studio REDIST CRT folder: ...` to confirm the selected path. The
-variable must point to a directory matching
-`VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC*.CRT`. Each candidate is checked
-for `msvcp140.dll`, `vcruntime140.dll`, and `vcruntime140_1.dll`.
-`prepare_windows_crt.py` also verifies each file's Microsoft
-PE identity and product version, and checks that its staged bytes match the
-source SHA-256. It scans the
-standalone native files with `dumpbin`, then uses the build-only `delvewheel`
-tool to rewrite NumPy extension import tables from the wheel's hash-suffixed
-`msvcp140-<hash>.dll` name to `msvcp140.dll`. It copies the three CRT files
-directly from that REDIST directory: `numpy.libs/msvcp140.dll`,
-`vcruntime140.dll`, and `vcruntime140_1.dll`. The Microsoft DLL bytes are never
-renamed or edited. The build fails if any hashed import or hashed CRT DLL
-remains, if the Visual Studio PE identity does not match, or if source and
-staged SHA-256 values differ. It runs the Nuitka executable with
-`--verify-numpy-runtime`, which imports NumPy through the packaged loader
-without opening the GUI. The generated inventory records the REDIST source
-class, PE `CompanyName`, `OriginalFilename`, `ProductVersion`, and source and
-staged hashes, without including local absolute paths. This records provenance;
-the distributor must still have a license that permits redistribution.
+Install the latest supported [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) directly from Microsoft on the build
+host and target systems. It must be at least as recent as the runtime required
+by the compiled application and native dependencies. Visual Studio C++ build
+tools are still required on the build host, but no REDIST source directory is
+needed. No Microsoft runtime DLLs or installers are included in the archive.
+
+`prepare_windows_crt.py` scans the native files with `dumpbin` and checks PE
+`OriginalFilename` metadata to identify app-local CRTs, including renamed
+copies. It uses build-only `delvewheel` to rewrite NumPy's hash-suffixed
+`msvcp140` imports to `msvcp140.dll`, retaining RECORD provenance and the source
+and patched SHA-256 hashes. It verifies the installed system CRT is not older
+than the removed v14 DLLs and rejects remaining imports of removed aliases.
+Only then does it remove app-local CRT payloads. Microsoft DLLs are never
+modified. The build runs `--verify-numpy-runtime` synchronously with a
+system-only PATH, stages license evidence, and rejects prohibited payloads
+in the resulting archive. SHA-256 checks link every audited native payload to
+the final archive, preventing unchecked or changed files from being staged. A separate clean Windows target test is required
+before release; a successful build-host probe alone is not sufficient.
 
 The libffi DLL identifies ABI 8 but does not encode
 its upstream release version; the inventory states this limitation rather
 than inferring a release from the uv version. Staging includes the libffi,
-zlib, OpenBLAS and LAPACK license texts plus the Microsoft terms notice.
+zlib, OpenBLAS and LAPACK license texts.
 NumPy's `numpy.libs/libscipy_openblas64_*.dll` receives both its separate
 OpenBLAS BSD-3-Clause license and the bundled LAPACK BSD-3-Clause-Attribution
 notice. The `kiwisolver/_cext.pyd` inventory row points directly to its
 staged `LICENSE` and identifies the license as BSD-3-Clause.
-Microsoft runtime redistribution remains subject to the applicable licensed
-Visual Studio terms; consult that notice before distribution.
 The inventory records actual Windows files and the OpenSSL/CPython version
 reported by the uv-managed Python distribution. The build script checks the
 generated files before packaging and verifies their entries in the resulting
@@ -275,8 +264,16 @@ ZIP with the same direct archive-member validator.
 
 End-user launch:
 
-1. Extract `MiLaS-windows-x64.zip`.
-2. Open the extracted `MiLaS-windows-x64` folder and run `MiLaS.exe`.
+1. Install or update the Microsoft Visual C++ Redistributable (x64) if needed.
+2. Extract `MiLaS-windows-x64.zip`.
+3. Open the extracted `MiLaS-windows-x64` folder and run `MiLaS.exe`.
+
+## Bundled educational documentation
+
+Both standalone archives include `README.md`, `CITATION.cff`, the learning
+examples and scientific background under `docs/`, and their referenced images
+under `assets/`. Staging preserves these relative paths and archive validation
+checks their presence. The future UI design and social preview are not bundled.
 
 ## Runtime licensing and validation
 

@@ -243,9 +243,14 @@ annual mean. Eccentricity increases it slightly for fixed semi-major axis.
 ## Scientific validation
 
 The mathematical formulation was examined against established orbital and
-insolation relations. Selected numerical checks of the source snapshot
-[`4e640113`](https://github.com/waldhengst/MiLaS/tree/4e6401134eb588532a04b697aae3625ad39f8d99)
-were repeated for this document using separately calculated reference values.
+insolation relations. Selected numerical checks were repeated for this
+document using separately calculated reference values. The model and model
+regression tests used for these checks can be identified by their SHA-256
+content hashes, independently of Git commit identifiers:
+
+- `src/milas/model.py`: `fd224f812d09e3788f1820091744132dd84cbb4adf2d8737da8a78f0554a98a4`
+- `tests/test_model.py`: `ab93d7f336f8ee9efda7a7fa1b2937905a0710d73cb72a359c811727e6e4bb29`
+
 The checks below are not exhaustive tests of all possible configurations.
 
 ### Analytical reference cases

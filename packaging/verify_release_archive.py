@@ -11,8 +11,22 @@ import tarfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from windows_runtime_policy import is_crt_name, is_runtime_installer
+
 
 REQUIRED_FILES = (
+    "docs/LEARNING-EXAMPLES.md",
+    "docs/SCIENTIFIC-BACKGROUND.md",
+    "CITATION.cff",
+    "assets/branding/logo.png",
+    "assets/screenshots/annual-mean-insolation.png",
+    "assets/screenshots/combined-effects.png",
+    "assets/screenshots/comparison-table.png",
+    "assets/screenshots/eccentricity.png",
+    "assets/screenshots/obliquity.png",
+    "assets/screenshots/orbital-visualization.png",
+    "assets/screenshots/precession.png",
+    "assets/screenshots/seasonal-globes.png",
     "BUNDLED_RUNTIME_INVENTORY.md",
     "LICENSES/Tcl-Tk-runtime-files.txt",
     "LICENSES/Tcl-license.terms",
@@ -208,98 +222,56 @@ def _validate_windows_native_licenses(
         if expected_notice not in _notice_references(notice):
             errors.append(f"kiwisolver extension points to the wrong license file: {relative}")
 
-    hashed_msvcp = sorted(
-        path for path in actual_native
-        if re.search(
-            r"(?:^|/)(?:msvcp140|vcruntime140(?:_1)?)-[0-9a-f]{32}\.dll$",
-            path, re.I,
-        )
-    )
-    if hashed_msvcp:
-        errors.append(
-            "Hash-named Microsoft CRT DLLs are not permitted in the release: "
-            + ", ".join(hashed_msvcp)
-        )
-    expected_msvc = {
-        "numpy.libs/msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-    }
-    missing_msvc = sorted(expected_msvc - actual_native)
-    if missing_msvc:
-        errors.append(
-            "Release is missing original-named Visual Studio REDIST DLLs: "
-            + ", ".join(missing_msvc)
-        )
-    msvc_files = sorted(path for path in actual_native if path in expected_msvc)
-    for relative in msvc_files:
+    prohibited = sorted(path for path in members
+                        if is_crt_name(path) or is_runtime_installer(path))
+    if prohibited:
+        errors.append("Microsoft CRT payloads or installers are not permitted: " + ", ".join(prohibited))
+    for relative, row in rows_by_path.items():
+        if row[1] == "Microsoft Visual C++ Runtime" or row[3] == "Microsoft Visual C++ Redistributable terms":
+            errors.append(f"Microsoft CRT inventory row is not permitted: {relative}")
+    if f"{root}/{WINDOWS_MSVCRT_TERMS}" in members:
+        errors.append("Obsolete app-local Microsoft CRT terms notice in Windows archive")
+
+    for relative in sorted(actual_native):
         row = rows_by_path.get(relative)
         if row is None:
-            errors.append(f"Microsoft runtime DLL lacks a native inventory row: {relative}")
+            errors.append(f"Native Windows payload lacks CRT exclusion audit: {relative}")
             continue
-        _path, component, version, license_name, notice, evidence = row
-        if component != "Microsoft Visual C++ Runtime":
-            errors.append(f"Microsoft runtime DLL has incorrect component classification: {relative}")
-        if license_name != "Microsoft Visual C++ Redistributable terms":
-            errors.append(f"Microsoft runtime DLL lacks its terms classification: {relative}")
-        if f"{root}/{WINDOWS_MSVCRT_TERMS}" not in members or WINDOWS_MSVCRT_TERMS not in _notice_references(notice):
-            errors.append(f"Microsoft runtime DLL lacks its terms notice: {relative}")
-        if not re.fullmatch(r"\d+(?:\.\d+){2,3}", version):
-            errors.append(f"Microsoft runtime DLL lacks its exact PE ProductVersion: {relative}")
-        if not all(value in evidence for value in (
-            "CompanyName=Microsoft Corporation", "OriginalFilename=",
-            f"ProductVersion={version}",
-            "source SHA-256", "staged payload SHA-256",
-        )):
-            errors.append(f"Microsoft runtime DLL lacks per-file REDIST evidence: {relative}")
-            continue
-        if re.search(
-            r"Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\Microsoft\.VC\d+\.CRT",
-            evidence,
-        ) is None:
-            errors.append(f"Microsoft runtime DLL lacks the Visual Studio REDIST source class: {relative}")
-        source_hash = re.search(r"source SHA-256 ([0-9a-f]{64})", evidence, re.I)
-        staged_hash = re.search(r"staged payload SHA-256 ([0-9a-f]{64})", evidence, re.I)
-        archived_hash = _archive_sha256(archive, f"{root}/{relative}")
-        if (
-            source_hash is None or staged_hash is None
-            or source_hash.group(1).casefold() != staged_hash.group(1).casefold()
-            or staged_hash.group(1).casefold() != archived_hash
-        ):
-            errors.append(
-                f"Microsoft runtime DLL hash does not match its recorded REDIST source: {relative}"
-            )
+        audit_hash = re.search(r"CRT exclusion audit SHA-256 ([0-9a-f]{64})", row[5], re.I)
+        if audit_hash is None or audit_hash.group(1).casefold() != _archive_sha256(archive, f"{root}/{relative}"):
+            errors.append(f"CRT exclusion audit hash missing or inconsistent: {relative}")
 
-    if "numpy.libs/msvcp140.dll" in actual_native:
-        for pattern in (
-            r"numpy/_core/_multiarray_umath(?:\.[^/]+)?\.pyd",
-            r"numpy/fft/_pocketfft_umath(?:\.[^/]+)?\.pyd",
-        ):
-            matching = sorted(
-                path for path in actual_native if re.fullmatch(pattern, path, re.I)
+    for pattern in (
+        r"numpy/_core/_multiarray_umath(?:\.[^/]+)?\.pyd",
+        r"numpy/fft/_pocketfft_umath(?:\.[^/]+)?\.pyd",
+    ):
+        matching = sorted(
+            path for path in actual_native if re.fullmatch(pattern, path, re.I)
+        )
+        if len(matching) != 1:
+            errors.append(
+                "Expected exactly one required NumPy extension for CRT import rewrite: "
+                + pattern
             )
-            if len(matching) != 1:
-                errors.append(
-                    "Expected exactly one required NumPy extension for CRT import rewrite: "
-                    + pattern
-                )
-                continue
-            relative = matching[0]
-            row = rows_by_path.get(relative)
-            if row is None:
-                errors.append(f"NumPy CRT-patched extension lacks a native inventory row: {relative}")
-                continue
-            _path, component, version, _license, notice, evidence = row
-            archived_hash = _archive_sha256(archive, f"{root}/{relative}")
-            source_hash = re.search(r"source SHA-256 ([0-9a-f]{64})", evidence, re.I)
-            patched_hash = re.search(r"patched payload SHA-256 ([0-9a-f]{64})", evidence, re.I)
-            if component != "Python distribution numpy" or not version:
-                errors.append(f"NumPy CRT-patched extension has incorrect classification: {relative}")
-            if "RECORD entry" not in evidence or "msvcp140.dll" not in evidence:
-                errors.append(f"NumPy CRT-patched extension lacks import rewrite and RECORD evidence: {relative}")
-            if source_hash is None or patched_hash is None or source_hash.group(1).casefold() == patched_hash.group(1).casefold() or patched_hash.group(1).casefold() != archived_hash:
-                errors.append(f"NumPy CRT-patched extension hashes are incomplete or inconsistent: {relative}")
-            expected_notice_prefix = f"LICENSES/Python/numpy-{version}/"
-            if not any(item.startswith(expected_notice_prefix) for item in _notice_references(notice)):
-                errors.append(f"NumPy CRT-patched extension lacks its bundled NumPy license notice: {relative}")
+            continue
+        relative = matching[0]
+        row = rows_by_path.get(relative)
+        if row is None:
+            errors.append(f"NumPy CRT-patched extension lacks a native inventory row: {relative}")
+            continue
+        _path, component, version, _license, notice, evidence = row
+        archived_hash = _archive_sha256(archive, f"{root}/{relative}")
+        source_hash = re.search(r"source SHA-256 ([0-9a-f]{64})", evidence, re.I)
+        patched_hash = re.search(r"patched payload SHA-256 ([0-9a-f]{64})", evidence, re.I)
+        if component != "Python distribution numpy" or not version:
+            errors.append(f"NumPy CRT-patched extension has incorrect classification: {relative}")
+        if "RECORD entry" not in evidence or "msvcp140.dll" not in evidence:
+            errors.append(f"NumPy CRT-patched extension lacks import rewrite and RECORD evidence: {relative}")
+        if source_hash is None or patched_hash is None or source_hash.group(1).casefold() == patched_hash.group(1).casefold() or patched_hash.group(1).casefold() != archived_hash:
+            errors.append(f"NumPy CRT-patched extension hashes are incomplete or inconsistent: {relative}")
+        expected_notice_prefix = f"LICENSES/Python/numpy-{version}/"
+        if not any(item.startswith(expected_notice_prefix) for item in _notice_references(notice)):
+            errors.append(f"NumPy CRT-patched extension lacks its bundled NumPy license notice: {relative}")
 
     for relative in sorted(path for path in actual_native if Path(path).name.casefold() == "libffi-8.dll"):
         row = rows_by_path.get(relative)
@@ -338,6 +310,8 @@ def _validate_platform_documentation(
         )
         if forbidden.search(combined):
             errors.append("Windows release documentation contains Linux-only GCC runtime/source evidence")
+        if "Microsoft Visual C++ Redistributable (x64)" not in texts.get("README.md", ""):
+            errors.append("Windows README omits the external x64 Visual C++ runtime prerequisite")
     else:
         required = (
             "libquadmath", "libgfortran", "gcc-8.5.0-28.el8_10.alma.1.src.rpm",
@@ -411,7 +385,7 @@ def _validate_libquadmath(
     if _archive_sha256(archive, license_path) != LIBQUADMATH_LICENSE_SHA256:
         errors.append("Bundled GNU LGPL text is not the complete verified libquadmath LGPL 2.1 text")
     manifest_path = f"{root}/{LIBQUADMATH_MANIFEST}"
-    manifest = _archive_read(archive, manifest_path).decode("utf-8", errors="replace")
+    manifest = _archive_read(archive, manifest_path).decode("utf-8", errors="replace").replace("\r\n", "\n")
     if (
         LIBQUADMATH_BUILD_ID not in manifest
         or LIBQUADMATH_SOURCE_SHA256 not in manifest
@@ -503,7 +477,7 @@ def _validate_libgfortran(
         if _archive_sha256(archive, f"{root}/{path}") != expected:
             errors.append(f"libgfortran {label} text is not the complete verified source text")
     manifest_path = f"{root}/{LIBGFORTRAN_MANIFEST}"
-    manifest = _archive_read(archive, manifest_path).decode("utf-8", errors="replace")
+    manifest = _archive_read(archive, manifest_path).decode("utf-8", errors="replace").replace("\r\n", "\n")
     for required_text in (
         LIBGFORTRAN_BUILD_ID, LIBGFORTRAN_BINARY_SHA256, LIBGFORTRAN_SOURCE_SHA256,
         LIBGFORTRAN_GPL_SHA256, LIBGFORTRAN_EXCEPTION_SHA256,

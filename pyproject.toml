@@ -1,10 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "milas"
-version = "0.1.0"
+version = "1.0.0"
+authors = [{ name = "waldhengst" }]
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 description = "Milanković Lab for Solar Insolation"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,4 +26,4 @@ dev = ["pytest>=8.0"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-milas = ["assets/*.jpg"]
+milas = ["assets/*.jpg", "assets/*.png"]

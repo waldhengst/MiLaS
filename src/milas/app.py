@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from importlib.metadata import PackageNotFoundError, version
+import tomllib
 from datetime import date
 from pathlib import Path
 import tkinter as tk
@@ -44,6 +46,7 @@ STACKED_CANVAS_SIZE = (
     + 3 * STACKED_PANEL_GAP,
 )
 SIDEBAR_WIDTH = 306
+WINDOW_ICON_SIZES = (16, 20, 22, 24, 28, 32, 40, 48, 64, 96, 128)
 APP_SHORT_NAME = "MiLaS"
 APP_FULL_NAME = "Milanković Lab for Solar Insolation"
 APP_SUBTITLE = (
@@ -372,7 +375,7 @@ class ParameterSlider(tk.Canvas):
     def _key_change(self, event):
         increments = {
             "Left": -1, "Down": -1, "Right": 1, "Up": 1,
-            "Prior": -10, "Page_Up": 10, "Next": 10, "Page_Down": -10,
+            "Prior": 10, "Page_Up": 10, "Next": -10, "Page_Down": -10,
         }
         if event.keysym in increments:
             self.set(self.get() + increments[event.keysym])
@@ -637,10 +640,31 @@ def draw_insolation_globe(ax, latitudes_deg, longitudes_deg,
     )
 
 
+def application_version():
+    """Use installed metadata (also included by Nuitka), or a source checkout."""
+    try:
+        return version("milas")
+    except PackageNotFoundError:
+        project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+        if project.is_file():
+            with project.open("rb") as stream:
+                return tomllib.load(stream)["project"]["version"]
+        return None
+
+
 class MainWindow:
     def __init__(self, root):
         self.root = root
-        root.title("MiLaS — Milanković Lab for Solar Insolation")
+        release_version = application_version()
+        label = f"{APP_SHORT_NAME} – {APP_FULL_NAME}"
+        root.title(f"{label} (v{release_version})" if release_version else label)
+        # Supply pre-resampled icons to avoid poor desktop downscaling.
+        icon_dir = Path(__file__).parent / "assets"
+        self._window_icons = tuple(
+            tk.PhotoImage(master=root, file=str(icon_dir / filename))
+            for filename in ("icon.png", *(f"icon-{size}.png" for size in WINDOW_ICON_SIZES))
+        )
+        root.iconphoto(True, *self._window_icons)
         root.configure(background=SIDEBAR_BG)
         platform_font = tkfont.nametofont("TkDefaultFont")
         # Keep the application font stable even if a user matplotlibrc or

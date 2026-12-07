@@ -32,7 +32,7 @@ license/notice files supplied by those distributions into `LICENSES/Python/`.
 | Runtime direct | NumPy | 2.5.4 (2.4.6 for Python 3.11) | Wheel metadata: `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0` | https://numpy.org/doc/stable/license.html |
 | Runtime transitive | contourpy | 1.4.0 (1.3.3 for Python <3.12) | BSD 3-Clause | https://pypi.org/project/contourpy/ |
 | Runtime transitive | cycler | 0.12.1 | BSD 3-Clause | https://github.com/matplotlib/cycler/blob/main/LICENSE |
-| Runtime transitive | fonttools | 4.68.0 | MIT; upstream external notices also apply where included | https://github.com/fonttools/fonttools/blob/main/LICENSE |
+| Runtime transitive | fonttools | 4.69.1 | MIT; upstream external notices also apply where included | https://github.com/fonttools/fonttools/blob/main/LICENSE |
 | Runtime transitive | kiwisolver | 1.5.1 | BSD-3-Clause (Modified BSD / New or Revised BSD) | https://github.com/nucleic/kiwi/blob/main/LICENSE |
 | Runtime transitive | packaging | 26.3 | `Apache-2.0 OR BSD-2-Clause` | https://github.com/pypa/packaging/blob/main/LICENSE |
 | Runtime transitive | Pillow | 13.0.0 | MIT-CMU plus notices for bundled codecs | https://github.com/python-pillow/Pillow/blob/main/LICENSE |
@@ -44,7 +44,7 @@ license/notice files supplied by those distributions into `LICENSES/Python/`.
 
 The conditional package versions above follow the Python markers in
 `uv.lock`. Python versions below 3.11 are not supported by MiLaS. The build
-scripts currently pin CPython 3.12.14, for which the lock resolves NumPy 2.5.4
+scripts currently pin CPython 3.12.16, for which the lock resolves NumPy 2.5.4
 and contourpy 1.4.0. `pytest` and its development-only dependencies are not
 part of the application runtime closure.
 
@@ -63,17 +63,18 @@ identified as the libffi ABI 8 runtime and carries the upstream MIT license in
 `packaging/licenses/libffi-LICENSE.txt`. Its PE image does not encode the
 upstream libffi release version, so the inventory records that version as
 unavailable instead of inferring it from the uv version or DLL name.
-`zlib1.dll` is classified from its PE ProductVersion and carries the zlib
-1.3.1 license in `packaging/licenses/zlib-1.3.1-LICENSE.txt`.
+`zlib1.dll` is classified from its PE ProductVersion and exact source hash.
+The supported releases (1.3.2 and 1.4) carry their corresponding zlib license
+texts in `packaging/licenses/`.
 
 The Windows build rewrites NumPy extension import tables that refer to its
-hash-suffixed `msvcp140` DLL so they request `msvcp140.dll`, then copies the
-unmodified `msvcp140.dll`, `vcruntime140.dll`, and `vcruntime140_1.dll`
-directly from the selected Visual Studio x64 REDIST directory. The generated
-runtime inventory records each DLL's version, archive-relative path, and
-matching source/staged SHA-256 hashes without writing local absolute paths.
-This evidence does not establish that the distributor's Visual Studio license
-permits redistribution; see the included Microsoft runtime terms.
+hash-suffixed `msvcp140` DLL so they request `msvcp140.dll` instead. The original
+wheel RECORD entry and source and patched SHA-256 hashes are recorded in the
+native inventory. Microsoft Visual C++ runtime DLLs (including renamed copies)
+and redistributable installers are not distributed with MiLaS. The latest
+supported Microsoft Visual C++ Redistributable (x64) is an external system
+prerequisite, obtained directly from [Microsoft](https://aka.ms/vc14/vc_redist.x64.exe)
+under its own terms.
 
 The Windows NumPy wheel bundles `numpy.libs/libscipy_openblas64_*.dll`. Its
 separate OpenBLAS BSD-3-Clause license and LAPACK BSD-3-Clause-Attribution
@@ -94,7 +95,7 @@ reports a version outside OpenSSL 3.x. Each platform's generated
 build.
 
 <!-- platform:linux:start -->
-The Linux build uses CPython 3.12.14 and reports OpenSSL 3.x through Python's
+The Linux build uses CPython 3.12.16 and reports OpenSSL 3.x through Python's
 `ssl.OPENSSL_VERSION`. Linux obtains OpenSSL through the locally installed
 pyenv CPython's `_ssl` linkage; the generated inventory records the resolved
 shared library path, and Debian package/version when available. Review those
@@ -219,6 +220,10 @@ manifest records the ELF build ID and the hash of each archived library file;
 the release archive validator checks that this evidence and the required files
 match the completed Linux archive.
 
+<!-- platform:linux:end -->
+
+## Bundled fonts and image codecs
+
 Matplotlib's bundled fonts include DejaVu (Bitstream Vera Font License) and
 STIX (SIL Open Font License 1.1). Their license files are supplied with
 Matplotlib and are copied into release `LICENSES/` when present in the
@@ -226,7 +231,6 @@ installed distribution. Pillow's distribution license file also contains
 notices for its bundled image codecs; the stager copies distribution license
 files rather than replacing their terms with this summary.
 
-<!-- platform:linux:end -->
 ## Tcl/Tk and Tkinter
 
 The source application uses Python's `tkinter` interface and Matplotlib's

@@ -23,6 +23,8 @@ from pathlib import Path, PurePosixPath
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 
+from windows_runtime_policy import is_crt_name, is_runtime_installer
+
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_LICENSES = ROOT / "packaging" / "licenses"
@@ -260,7 +262,7 @@ def copy_dist_license_files(destination: Path, package_names: set[str]) -> list[
             target = target_root / output_relative(relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-            copied.append(str(target.relative_to(destination)))
+            copied.append(target.relative_to(destination).as_posix())
             copied_for_dist += 1
 
         # Core Metadata 2.4's License-File headers identify resources below
@@ -291,7 +293,7 @@ def copy_dist_license_files(destination: Path, package_names: set[str]) -> list[
                     break
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8", newline="")
-                copied.append(str(target.relative_to(destination)))
+                copied.append(target.relative_to(destination).as_posix())
                 copied_for_dist += 1
                 break
 
@@ -355,11 +357,31 @@ def render_platform_document(text: str, platform_name: str) -> str:
     return "".join(output)
 
 
+EDUCATIONAL_RELEASE_FILES = (
+    "docs/LEARNING-EXAMPLES.md",
+    "docs/SCIENTIFIC-BACKGROUND.md",
+    "CITATION.cff",
+    "assets/branding/logo.png",
+    "assets/screenshots/annual-mean-insolation.png",
+    "assets/screenshots/combined-effects.png",
+    "assets/screenshots/comparison-table.png",
+    "assets/screenshots/eccentricity.png",
+    "assets/screenshots/obliquity.png",
+    "assets/screenshots/orbital-visualization.png",
+    "assets/screenshots/precession.png",
+    "assets/screenshots/seasonal-globes.png",
+)
+
+
 def stage_platform_documentation(release_dir: Path, platform_name: str) -> None:
     for name in ("README.md", "THIRD_PARTY_NOTICES.md"):
         source = ROOT / name
         rendered = render_platform_document(source.read_text(encoding="utf-8"), platform_name)
         (release_dir / name).write_text(rendered, encoding="utf-8", newline="\n")
+    for name in EDUCATIONAL_RELEASE_FILES:
+        target = release_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, target)
 
 
 def copy_static_license_files(licenses_dir: Path, platform_name: str) -> list[str]:
@@ -369,15 +391,12 @@ def copy_static_license_files(licenses_dir: Path, platform_name: str) -> list[st
         "GPL-3.0.txt",
         "GCC-Runtime-Library-Exception-3.1.txt",
     }
-    linux_excluded = {"Microsoft-Visual-C-Redistributable-terms.md"}
     copied: list[str] = []
     for source in STATIC_LICENSES.rglob("*"):
         if not source.is_file():
             continue
         relative = source.relative_to(STATIC_LICENSES)
         if platform_name == "Windows" and len(relative.parts) == 1 and source.name in windows_excluded:
-            continue
-        if platform_name == "Linux" and len(relative.parts) == 1 and source.name in linux_excluded:
             continue
         target = licenses_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -852,32 +871,17 @@ def _python_provenance_index(
             try:
                 if path.is_file() and _looks_native(path):
                     digest = sha256_file(path)
-                    is_wheel_msvc_runtime = (
-                        sys.platform == "win32"
-                        and re.fullmatch(
-                            r"msvcp140(?:-[0-9a-f]{32})?\.dll", path.name, re.I,
-                        ) is not None
+                    # A wheel's aggregate license must not be assigned to Microsoft CRT bytes.
+                    if sys.platform == "win32" and _is_windows_crt_payload(path):
+                        continue
+                    index.setdefault(
+                        digest,
+                        NativeProvenance(
+                            f"Python distribution {name}", dist.version,
+                            _license_for_distribution(dist), notice,
+                            f"SHA-256 match to installed {name} {dist.version} RECORD entry {record.as_posix()}",
+                        ),
                     )
-                    microsoft_runtime = (
-                        _windows_microsoft_runtime_provenance(path, record.as_posix())
-                        if is_wheel_msvc_runtime else None
-                    )
-                    if microsoft_runtime is not None:
-                        microsoft_runtime.evidence = (
-                            f"SHA-256 match to installed {name} {dist.version} "
-                            f"RECORD entry {record.as_posix()}; "
-                            f"{microsoft_runtime.evidence}; source SHA-256 {digest}"
-                        )
-                        index.setdefault(digest, microsoft_runtime)
-                    else:
-                        index.setdefault(
-                            digest,
-                            NativeProvenance(
-                                f"Python distribution {name}", dist.version,
-                                _license_for_distribution(dist), notice,
-                                f"SHA-256 match to installed {name} {dist.version} RECORD entry {record.as_posix()}",
-                            ),
-                        )
             except OSError:
                 continue
 
@@ -908,7 +912,7 @@ def _python_provenance_index(
     stdlib_native.extend(_windows_cpython_native_sources())
     psf = NativeProvenance(
         "CPython runtime", python_version, "PSF-2.0",
-        "LICENSES/Python-PSF-2.0-CPython-3.12.14.txt",
+        "LICENSES/Python-PSF-2.0-CPython-3.12.16.txt",
         f"SHA-256 match to the selected CPython {python_version} runtime",
     )
     for digest, paths in _hash_index(stdlib_native).items():
@@ -1031,42 +1035,11 @@ def _windows_file_company_name(path: Path) -> str | None:
     return _windows_file_version_string(path, "CompanyName")
 
 
-def _windows_microsoft_runtime_provenance(
-    path: Path, packaged_name: str | None = None,
-) -> NativeProvenance | None:
-    """Identify Microsoft CRT files from PE metadata, never from basename alone."""
-    if sys.platform != "win32":
-        return None
-    original_name = _windows_file_original_filename(path)
-    company = _windows_file_company_name(path)
-    version = _windows_file_product_version(path)
-    allowed_original_names = {
-        "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-    }
-    if (
-        company != "Microsoft Corporation"
-        or not original_name
-        or original_name.casefold() not in allowed_original_names
-        or not version
-        or not re.fullmatch(r"\d+(?:\.\d+){2,3}", version)
-    ):
-        return None
-    delivered_as = packaged_name or path.name
-    rename_note = (
-        f"; packaged basename {delivered_as!r} differs from PE OriginalFilename"
-        if delivered_as.casefold() != original_name.casefold() else ""
-    )
-    return NativeProvenance(
-        "Microsoft Visual C++ Runtime", version,
-        "Microsoft Visual C++ Redistributable terms",
-        "LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
-        f"PE CompanyName={company}; OriginalFilename={original_name}; "
-        f"ProductVersion={version}; Microsoft Visual Studio REDIST scope "
-        "permits unmodified files from VC\\redist and its subfolders subject "
-        "to its license terms; source identity against a particular REDIST "
-        "package was not verified"
-        f"{rename_note}",
-    )
+def _is_windows_crt_payload(path: Path) -> bool:
+    """Reject CRT names and renamed payloads identified by their PE metadata."""
+    original_name = _windows_file_original_filename(path) or ""
+    return (is_crt_name(path.name) or is_crt_name(original_name)
+            or is_runtime_installer(path.name) or is_runtime_installer(original_name))
 
 
 def _windows_runtime_library_provenance(
@@ -1080,8 +1053,7 @@ def _windows_runtime_library_provenance(
     candidates: list[Path] = []
     for directory in (base_prefix, dlls_dir):
         if directory.is_dir():
-            for pattern in ("libffi-8.dll", "zlib1.dll", "msvcp140.dll",
-                            "vcruntime140.dll", "vcruntime140_1.dll"):
+            for pattern in ("libffi-8.dll", "zlib1.dll"):
                 candidates.extend(path for path in directory.glob(pattern) if path.is_file())
     output: dict[str, NativeProvenance] = {}
     for path in sorted(set(candidates)):
@@ -1091,23 +1063,23 @@ def _windows_runtime_library_provenance(
                 "libffi", "Windows ABI 8; upstream release version not encoded",
                 "MIT",
                 "LICENSES/libffi-LICENSE.txt",
-                "SHA-256 match to the selected CPython 3.12.14 Windows DLLs/libffi-8.dll; "
+                "SHA-256 match to the selected CPython 3.12.16 Windows DLLs/libffi-8.dll; "
                 "the PE image identifies the libffi-8 ABI but does not record the upstream release version",
             )
         elif name == "zlib1.dll":
             version = _windows_file_product_version(path)
-            if version != "1.3.1":
+            release = {"1.3.2": "1.3.2", "1.3.2.0": "1.3.2",
+                       "1.4": "1.4", "1.4.0": "1.4", "1.4.0.0": "1.4"}.get(version)
+            if release is None:
                 continue
             provenance = NativeProvenance(
-                "zlib", version, "zlib License",
-                "LICENSES/zlib-1.3.1-LICENSE.txt",
+                "zlib", release, "zlib License",
+                f"LICENSES/zlib-{release}-LICENSE.txt",
                 "SHA-256 match to the selected CPython Windows zlib1.dll; "
-                "PE ProductVersion resource reports zlib 1.3.1",
+                f"PE ProductVersion resource reports zlib {version}",
             )
         else:
-            provenance = _windows_microsoft_runtime_provenance(path)
-            if provenance is None:
-                continue
+            continue
         digest = sha256_file(path)
         provenance.evidence = (
             f"SHA-256 match to selected CPython Windows runtime {path.name}; "
@@ -1404,7 +1376,7 @@ def _python_provenance_paths(runtime_names: set[str]) -> dict[str, NativeProvena
     if shared_dir and shared_dir.is_dir():
         provenance = NativeProvenance(
             "CPython runtime", sys.version.split()[0], "PSF-2.0",
-            "LICENSES/Python-PSF-2.0-CPython-3.12.14.txt",
+            "LICENSES/Python-PSF-2.0-CPython-3.12.16.txt",
             f"Nuitka report source resolves to CPython {sys.version.split()[0]} standard-library extension directory",
         )
         for source in shared_dir.iterdir():
@@ -1417,7 +1389,7 @@ def _python_provenance_paths(runtime_names: set[str]) -> dict[str, NativeProvena
     if windows_runtime_sources:
         provenance = NativeProvenance(
             "CPython runtime", sys.version.split()[0], "PSF-2.0",
-            "LICENSES/Python-PSF-2.0-CPython-3.12.14.txt",
+            "LICENSES/Python-PSF-2.0-CPython-3.12.16.txt",
             f"Nuitka report source resolves to CPython {sys.version.split()[0]} Windows runtime files",
         )
         for source in windows_runtime_sources:
@@ -1559,7 +1531,7 @@ def native_component_rows(
     licenses_dir: Path,
     project_version: str,
     nuitka_report: Path | None = None,
-    msvc_redist_manifest: Path | None = None,
+    windows_crt_manifest: Path | None = None,
 ) -> tuple[list[str], list[str]]:
     """Account for each native payload using hash-backed provenance evidence."""
     runtime_names = {canonicalize_name(name) for name, _version, _license in runtime}
@@ -1572,27 +1544,25 @@ def native_component_rows(
         licenses_dir, hashes, {path.name for path in payloads}, runtime_names,
         payloads, python_source,
     )
-    redist_index: dict[str, dict[str, str]] = {}
     numpy_patched_modules: dict[str, dict[str, str]] = {}
-    if msvc_redist_manifest is not None:
+    if windows_crt_manifest is not None:
         try:
-            manifest = json.loads(msvc_redist_manifest.read_text(encoding="utf-8"))
+            manifest = json.loads(windows_crt_manifest.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"Could not read Visual Studio REDIST manifest: {exc}") from exc
-        required_redist_files = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
-        if not isinstance(manifest, dict) or set(manifest) != {
-            "redist_files", "numpy_patched_modules",
-        }:
-            raise RuntimeError("Visual Studio REDIST manifest has an unexpected structure")
-        redist_index = manifest["redist_files"]
+            raise RuntimeError(f"Could not read Windows CRT import manifest: {exc}") from exc
+        if not isinstance(manifest, dict) or set(manifest) != {"numpy_patched_modules", "checked_payloads"}:
+            raise RuntimeError("Windows CRT import manifest has an unexpected structure")
+        checked_payloads = manifest["checked_payloads"]
+        expected_payloads = {path.relative_to(release_dir).as_posix(): sha256_file(path)
+                             for path in payloads}
+        if checked_payloads != expected_payloads:
+            raise RuntimeError("Windows CRT audit does not match the staged native payloads")
         module_entries = manifest["numpy_patched_modules"]
-        if not isinstance(redist_index, dict) or set(redist_index) != required_redist_files:
-            raise RuntimeError("Visual Studio REDIST manifest has an unexpected file set")
         if not isinstance(module_entries, list):
-            raise RuntimeError("Visual Studio REDIST manifest has invalid NumPy module evidence")
+            raise RuntimeError("Windows CRT import manifest has invalid NumPy module evidence")
         for item in module_entries:
             if not isinstance(item, dict):
-                raise RuntimeError("Visual Studio REDIST manifest has invalid NumPy module entry")
+                raise RuntimeError("Windows CRT import manifest has invalid NumPy module entry")
             archive_path = item.get("archive_path")
             record_entry = item.get("record_entry")
             archive_posix = PurePosixPath(archive_path) if isinstance(archive_path, str) else None
@@ -1628,12 +1598,18 @@ def native_component_rows(
             ):
                 raise RuntimeError(f"Invalid NumPy import-patch provenance for {archive_path!r}")
             numpy_patched_modules[archive_path] = item
+    if windows_crt_manifest is not None:
+        payload_paths = {path.relative_to(release_dir).as_posix() for path in payloads}
+        if not numpy_patched_modules or not set(numpy_patched_modules).issubset(payload_paths):
+            raise RuntimeError("Windows CRT import manifest has missing or absent NumPy payloads")
     source_rpm = release_dir / "SOURCE" / LIBQUADMATH_SOURCE_NAME
     source_rpm_digest = sha256_file(source_rpm) if source_rpm.is_file() else None
     for path in payloads:
         relative = path.relative_to(release_dir).as_posix()
         digest = sha256_file(path)
         name = path.name.lower()
+        if sys.platform == "win32" and _is_windows_crt_payload(path):
+            raise RuntimeError(f"Microsoft CRT payload must not be bundled: {relative}")
         if name in {"milas.bin", "milas.exe"}:
             provenance = NativeProvenance(
                 "MiLaS standalone executable", project_version,
@@ -1666,39 +1642,6 @@ def native_component_rows(
                 )
             else:
                 provenance = None
-        elif (
-            relative.casefold() in {
-                "numpy.libs/msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-            }
-            and relative.rsplit("/", 1)[-1].casefold() in redist_index
-        ):
-            basename = relative.rsplit("/", 1)[-1].casefold()
-            manifest_entry = redist_index[basename]
-            expected_hash = manifest_entry.get("sha256")
-            staged_hash = manifest_entry.get("staged_sha256")
-            source_label = manifest_entry.get("redist_source")
-            version = manifest_entry.get("product_version")
-            original_name = _windows_file_original_filename(path)
-            company = _windows_file_company_name(path)
-            if (
-                expected_hash != digest or staged_hash != digest
-                or not re.fullmatch(r"[0-9a-f]{64}", str(expected_hash), re.I)
-                or not source_label
-                or version != _windows_file_product_version(path)
-                or original_name != basename
-                or company != "Microsoft Corporation"
-            ):
-                provenance = None
-            else:
-                provenance = NativeProvenance(
-                    "Microsoft Visual C++ Runtime", version,
-                    "Microsoft Visual C++ Redistributable terms",
-                    "LICENSES/Microsoft-Visual-C-Redistributable-terms.md",
-                    f"Unmodified file copied directly from {source_label}; "
-                    f"PE CompanyName={company}; OriginalFilename={original_name}; "
-                    f"ProductVersion={version}; source SHA-256 {expected_hash}; "
-                    f"staged payload SHA-256 {digest}",
-                )
         elif os.name != "nt" and elf_build_id(path) == LIBGFORTRAN_BUILD_ID:
             if (
                 digest == LIBGFORTRAN_BINARY_SHA256
@@ -1870,6 +1813,8 @@ def native_component_rows(
             )
         linkage = _elf_linkage_evidence(path, release_dir)
         evidence = "; ".join(part for part in (provenance.evidence, linkage) if part)
+        if windows_crt_manifest is not None:
+            evidence += f"; CRT exclusion audit SHA-256 {digest}"
         # Absolute source paths never enter the generated evidence; only the
         # relative release path and path-free provenance description are kept.
         # Evidence is derived from local build paths in Nuitka/dpkg output.
@@ -1888,14 +1833,14 @@ def stage(
     release_dir: Path,
     python_source: str = "Build interpreter used by platform build script",
     nuitka_report: Path | None = None,
-    msvc_redist_manifest: Path | None = None,
+    windows_crt_manifest: Path | None = None,
 ) -> None:
     if not dist_dir.is_dir() or not release_dir.is_dir():
         raise RuntimeError("Expected deployment and release directories to exist")
     platform_name = "Windows" if os.name == "nt" else "Linux"
-    if platform_name == "Windows" and msvc_redist_manifest is None:
+    if platform_name == "Windows" and windows_crt_manifest is None:
         raise RuntimeError(
-            "Windows staging requires a verified Visual Studio REDIST manifest; "
+            "Windows staging requires a verified CRT import manifest; "
             "run packaging/prepare_windows_crt.py before staging."
         )
     if nuitka_report is not None and not nuitka_report.is_file():
@@ -1981,7 +1926,7 @@ def stage(
     native_rows, unresolved = native_component_rows(
         release_dir, runtime, python_source, openssl_version, openssl_provenance,
         tcl_version, tk_version, licenses_dir, project_version, nuitka_report,
-        msvc_redist_manifest,
+        windows_crt_manifest,
     )
     table += [
         "",
@@ -1997,7 +1942,7 @@ def stage(
         "",
         f"Version: {sys.version.split()[0]}.",
         f"Source: {_path_free_text(python_source)}.",
-        "License: Python Software Foundation License 2.0; see `LICENSES/Python-PSF-2.0-CPython-3.12.14.txt`.",
+        "License: Python Software Foundation License 2.0; see `LICENSES/Python-PSF-2.0-CPython-3.12.16.txt`.",
         "",
         "",
         "## Tcl/Tk runtime",
@@ -2031,12 +1976,12 @@ def main() -> None:
     parser.add_argument("release_dir", type=Path)
     parser.add_argument("--python-source", default="Build interpreter used by platform build script")
     parser.add_argument("--nuitka-report", type=Path)
-    parser.add_argument("--msvc-redist-manifest", type=Path)
+    parser.add_argument("--windows-crt-manifest", type=Path)
     args = parser.parse_args()
     stage(
         args.dist_dir.resolve(), args.release_dir.resolve(), args.python_source,
         args.nuitka_report.resolve() if args.nuitka_report else None,
-        args.msvc_redist_manifest.resolve() if args.msvc_redist_manifest else None,
+        args.windows_crt_manifest.resolve() if args.windows_crt_manifest else None,
     )
 
 

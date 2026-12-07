@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use MiLaS, please cite it as below."
+title: "MiLaS – Milanković Lab for Solar Insolation"
+type: software
+authors:
+  - family-names: waldhengst
+version: 1.0.0
+repository-code: "https://github.com/waldhengst/MiLaS"
+url: "https://github.com/waldhengst/MiLaS"
+license: PolyForm-Noncommercial-1.0.0

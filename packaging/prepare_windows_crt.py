@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Use unmodified Visual Studio REDIST CRT files in the Windows release tree.
+"""Rewrite NumPy's wheel-specific CRT imports, then exclude all CRT payloads.
 
-NumPy's repaired Windows wheel rewrites imports in its extension modules to a
-hash-named copy of msvcp140.dll. This script rewrites those import-table names
-to the canonical filename, then copies the original-named CRT DLLs directly
-from the selected Visual Studio REDIST directory. It never renames or edits a
-Microsoft DLL.
+The application relies on the centrally installed x64 Visual C++ runtime.
+No Microsoft runtime file is copied, modified or distributed by this step.
 """
 
 from __future__ import annotations
@@ -16,23 +13,18 @@ import importlib.util
 import importlib.metadata
 import json
 import re
-import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
 
-CRT_FILES = {
-    "msvcp140.dll": Path("numpy.libs") / "msvcp140.dll",
-    "vcruntime140.dll": Path("vcruntime140.dll"),
-    "vcruntime140_1.dll": Path("vcruntime140_1.dll"),
-}
-HASHED_MSVCP = re.compile(r"msvcp140-[0-9a-f]{32}\.dll", re.I)
-REDIST_PATH = re.compile(
-    r"(?:^|[/\\])VC[/\\]Redist[/\\]MSVC[/\\][^/\\]+[/\\]"
-    r"x64[/\\]Microsoft\.VC\d+\.CRT[/\\]?$",
-    re.I,
+from windows_runtime_policy import (
+    basename, canonical_crt_name, is_crt_alias, is_crt_name, is_runtime_installer,
+    is_v14_runtime,
 )
+
+HASHED_MSVCP = re.compile(r"msvcp140-[0-9a-f]{32}\.dll", re.I)
 
 
 def sha256_file(path: Path) -> str:
@@ -98,52 +90,51 @@ def _numpy_record_entry(executable: Path, dist_dir: Path) -> dict[str, str]:
     }
 
 
+def _verify_system_crt(stager, name: str, removed: Path | None = None) -> None:
+    """Use the x64 Windows system directory, never a build-tool PATH fallback."""
+    system = Path(os.environ["SystemRoot"]) / "System32" / name
+    if not system.is_file():
+        raise RuntimeError(f"Install the latest Microsoft Visual C++ Redistributable (x64): missing {name}")
+    if removed is not None:
+        source_version = stager._windows_file_product_version(removed)
+        system_version = stager._windows_file_product_version(system)
+        def version(value):
+            if not value or not re.fullmatch(r"\d+(?:\.\d+){2,3}", value):
+                raise RuntimeError(f"Could not verify CRT ProductVersion for {name}: {value!r}")
+            parts = tuple(map(int, value.split(".")))
+            return parts + (0,) * (4 - len(parts))
+        if version(system_version) < version(source_version):
+            raise RuntimeError(f"System {name} {system_version} is older than staged {source_version}; update the x64 redistributable")
+
+
 def prepare(
     dist_dir: Path,
-    redist_dir: Path,
     manifest_path: Path,
     dumpbin: str = "dumpbin.exe",
     delvewheel: str = "delvewheel.exe",
 ) -> dict[str, object]:
-    """Patch NumPy import names and stage only direct REDIST copies of CRTs."""
+    """Preserve NumPy wheel provenance and reject app-local CRT distribution."""
     dist_dir = dist_dir.resolve(strict=True)
-    redist_dir = redist_dir.resolve(strict=True)
-    if not REDIST_PATH.search(str(redist_dir)):
-        raise RuntimeError(
-            "REDIST directory must be VC\\Redist\\MSVC\\<version>\\x64\\Microsoft.VC*.CRT"
-        )
-    missing = [name for name in CRT_FILES if not (redist_dir / name).is_file()]
-    if missing:
-        raise RuntimeError("Visual Studio REDIST source is missing: " + ", ".join(missing))
-
     stager = _stager_module()
-    sources: dict[str, Path] = {name: redist_dir / name for name in CRT_FILES}
-    metadata: dict[str, dict[str, str]] = {}
-    for name, source in sources.items():
-        expected = Path(name).name
-        company = stager._windows_file_company_name(source)
-        original = stager._windows_file_original_filename(source)
-        version = stager._windows_file_product_version(source)
-        if company != "Microsoft Corporation" or original != expected or not version:
-            raise RuntimeError(
-                f"REDIST file identity mismatch for {name}: company={company!r}, "
-                f"OriginalFilename={original!r}, ProductVersion={version!r}"
-            )
-        metadata[name] = {
-            "product_version": version,
-            "sha256": sha256_file(source),
-            "redist_source": (
-                "Visual Studio VC\\Redist\\MSVC\\<version>\\x64\\"
-                + redist_dir.name
-            ),
-        }
-
-    native = sorted(
-        path for path in dist_dir.rglob("*")
-        if path.is_file() and path.suffix.casefold() in {".pyd", ".dll", ".exe"}
-    )
+    native = stager.native_payload_files(dist_dir)
+    if not native:
+        raise RuntimeError("No native payloads found in Windows deployment")
+    excluded = {}
+    for path in native:
+        original = stager._windows_file_original_filename(path) or ""
+        if is_runtime_installer(path.name) or is_runtime_installer(original):
+            raise RuntimeError(f"Microsoft runtime installer must not be bundled: {path.name}")
+        if is_crt_name(path.name) or is_crt_name(original):
+            canonical = canonical_crt_name(original if is_crt_name(original) else path.name)
+            if is_v14_runtime(canonical):
+                _verify_system_crt(stager, canonical, path)
+            excluded[path] = canonical
+    for path in dist_dir.rglob("*"):
+        if path.is_file() and is_runtime_installer(path.name):
+            raise RuntimeError(f"Microsoft runtime installer must not be bundled: {path.name}")
+    remaining_native = [path for path in native if path not in excluded]
     rewrites: list[tuple[Path, str]] = []
-    for executable in native:
+    for executable in remaining_native:
         for dependency in _dependencies(executable, dumpbin):
             found = HASHED_MSVCP.fullmatch(dependency.strip())
             if found:
@@ -180,30 +171,9 @@ def prepare(
             "old_import": old_name,
             "new_import": "msvcp140.dll",
         })
-    old_dlls = [path for path in dist_dir.rglob(old_name) if path.is_file()]
+    old_dlls = [path for path in excluded if basename(path.name) == basename(old_name)]
     if len(old_dlls) != 1:
-        raise RuntimeError(
-            f"Expected exactly one bundled {old_name}, found {len(old_dlls)}"
-        )
-    bundled_version = stager._windows_file_product_version(old_dlls[0])
-    redist_version = metadata["msvcp140.dll"]["product_version"]
-    if not bundled_version or tuple(map(int, redist_version.split("."))) < tuple(
-        map(int, bundled_version.split("."))
-    ):
-        raise RuntimeError(
-            f"Selected REDIST msvcp140.dll {redist_version} is older than the wheel copy {bundled_version}"
-        )
-    for name in ("vcruntime140.dll", "vcruntime140_1.dll"):
-        existing = dist_dir / CRT_FILES[name]
-        existing_version = stager._windows_file_product_version(existing) if existing.is_file() else None
-        selected_version = metadata[name]["product_version"]
-        if existing_version and tuple(map(int, selected_version.split("."))) < tuple(
-            map(int, existing_version.split("."))
-        ):
-            raise RuntimeError(
-                f"Selected REDIST {name} {selected_version} is older than the staged "
-                f"CPython runtime {existing_version}"
-            )
+        raise RuntimeError(f"Expected exactly one bundled {old_name}, found {len(old_dlls)}")
 
     for executable, old in rewrites:
         subprocess.run(
@@ -211,22 +181,25 @@ def prepare(
             check=True, capture_output=True, text=True, errors="replace",
         )
 
-    for executable in native:
-        remaining = [
-            dependency.strip() for dependency in _dependencies(executable, dumpbin)
-            if HASHED_MSVCP.fullmatch(dependency.strip())
-        ]
-        if remaining:
-            raise RuntimeError(
-                f"Hashed CRT import remains in {executable.relative_to(dist_dir)}: "
-                + ", ".join(remaining)
-            )
-    if not any(
-        dependency.strip().casefold() == "msvcp140.dll"
-        for executable, _old in rewrites
-        for dependency in _dependencies(executable, dumpbin)
-    ):
-        raise RuntimeError("Import-table rewrite did not produce msvcp140.dll dependencies")
+    # Verify all remaining native imports, including any removed DLL's alias.
+    removed_aliases = {basename(path.name) for path, canonical in excluded.items()
+                       if basename(path.name) != canonical}
+    for executable in remaining_native:
+        dependencies = _dependencies(executable, dumpbin)
+        aliases = [dep for dep in dependencies if is_crt_alias(dep) or basename(dep) in removed_aliases]
+        if aliases:
+            raise RuntimeError(f"CRT alias import remains in {executable.relative_to(dist_dir)}: " + ", ".join(aliases))
+        for dependency in dependencies:
+            if is_v14_runtime(dependency):
+                _verify_system_crt(stager, basename(dependency))
+            elif is_crt_name(dependency) and not (
+                basename(dependency) in {"msvcrt.dll", "msvcp_win.dll", "ucrtbase.dll"}
+                or basename(dependency).startswith("api-ms-win-crt-")
+            ):
+                raise RuntimeError(f"Unexpected non-v14 or debug CRT dependency in {executable.name}: {dependency}")
+    for executable, _old in rewrites:
+        if not any(basename(dep) == "msvcp140.dll" for dep in _dependencies(executable, dumpbin)):
+            raise RuntimeError(f"Import-table rewrite did not produce msvcp140.dll in {executable.name}")
 
     for entry in numpy_patch_records:
         patched_file = dist_dir / PurePosixPath(entry["archive_path"])
@@ -236,57 +209,40 @@ def prepare(
                 f"NumPy extension hash did not change after import-table rewrite: {entry['archive_path']}"
             )
 
-    for name, relative in CRT_FILES.items():
-        target = dist_dir / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(sources[name], target)
-        staged_hash = sha256_file(target)
-        if staged_hash != metadata[name]["sha256"]:
-            raise RuntimeError(f"Staged {name} differs from its REDIST source bytes")
-        metadata[name]["staged_sha256"] = staged_hash
+    # A retained delvewheel load-order manifest must not load a removed alias.
+    for path in dist_dir.rglob(".load-order*"):
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if basename(line.strip()) in removed_aliases or is_crt_name(line.strip()):
+                    raise RuntimeError(f"CRT reference remains in {path.name}: {line}")
 
-    for old_dll in old_dlls:
-        old_dll.unlink()
-    leftovers = [
-        path.relative_to(dist_dir).as_posix()
-        for path in dist_dir.rglob("*")
-        if path.is_file() and HASHED_MSVCP.fullmatch(path.name)
-    ]
+    for path in excluded:
+        path.unlink()
+    leftovers = [path.relative_to(dist_dir).as_posix() for path in stager.native_payload_files(dist_dir)
+                 if is_crt_name(path.name) or is_crt_name(stager._windows_file_original_filename(path) or "")]
     if leftovers:
-        raise RuntimeError("Hash-named msvcp140 payloads remain: " + ", ".join(leftovers))
+        raise RuntimeError("Microsoft CRT payloads remain: " + ", ".join(leftovers))
 
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "redist_files": metadata,
         "numpy_patched_modules": numpy_patch_records,
+        "checked_payloads": {path.relative_to(dist_dir).as_posix(): sha256_file(path)
+                             for path in remaining_native},
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Excluded {len(excluded)} app-local CRT DLL(s); using the Windows system runtime.")
     return manifest
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("dist_dir", type=Path)
-    parser.add_argument("--redist-dir", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--dumpbin", default="dumpbin.exe")
     parser.add_argument("--delvewheel", default="delvewheel.exe")
     args = parser.parse_args()
-    prepared = prepare(
-        args.dist_dir, args.redist_dir, args.manifest, args.dumpbin, args.delvewheel
-    )
-    for name, evidence in prepared["redist_files"].items():
-        print(
-            f"REDIST CRT {name}: version {evidence['product_version']}; "
-            f"SHA-256 {evidence['sha256']} (source and staged bytes match)"
-        )
-    print("NumPy CRT import names use msvcp140.dll; no hash-named CRT DLL remains")
-    for item in prepared["numpy_patched_modules"]:
-        print(
-            f"Patched NumPy import {item['archive_path']}: "
-            f"RECORD source SHA-256 {item['source_sha256']}; "
-            f"patched SHA-256 {item['patched_sha256']}"
-        )
+    prepared = prepare(args.dist_dir, args.manifest, args.dumpbin, args.delvewheel)
+    print(f"Verified {len(prepared['numpy_patched_modules'])} NumPy import rewrite(s).")
 
 
 if __name__ == "__main__":
