@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import struct
 import tarfile
@@ -12,6 +13,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from windows_runtime_policy import is_crt_name, is_runtime_installer
+import windows_zlib_policy as zlib_policy
 
 
 REQUIRED_FILES = (
@@ -141,6 +143,36 @@ def _archive_read(archive: Path, member_name: str) -> bytes:
         if stream is None:
             raise RuntimeError(f"Required archive file is missing: {member_name}")
         return stream.read()
+
+
+def _validate_windows_zlib(archive: Path, root: str, actual_native: set[str],
+                           rows_by_path: dict, members: set[str], errors: list[str]) -> None:
+    zlib_files = {p for p in actual_native if Path(p).name.casefold() == zlib_policy.DLL_PATH}
+    tcl_files = {p for p in actual_native if Path(p).name.casefold() == zlib_policy.TCL_PATH}
+    # Tcl 8.6 Windows packages in this workflow require the separate zlib DLL.
+    if zlib_files != {zlib_policy.DLL_PATH} or tcl_files != {zlib_policy.TCL_PATH}:
+        errors.append("Expected exactly one root-level Tcl DLL and verified zlib DLL")
+        return
+    required = (zlib_policy.MANIFEST_PATH, zlib_policy.SOURCE_PATH, zlib_policy.LICENSE_PATH)
+    if any(f"{root}/{p}" not in members for p in required):
+        errors.append("Missing verified zlib source, license or build evidence")
+        return
+    try:
+        record = json.loads(_archive_read(archive, f"{root}/{zlib_policy.MANIFEST_PATH}"))
+        zlib_policy.validate_evidence(
+            record,
+            source_hash=_archive_sha256(archive, f"{root}/{zlib_policy.SOURCE_PATH}"),
+            dll_hash=_archive_sha256(archive, f"{root}/{zlib_policy.DLL_PATH}"),
+            tcl_hash=_archive_sha256(archive, f"{root}/{zlib_policy.TCL_PATH}"),
+            notice_hash=zlib_policy.license_digest(_archive_read(archive, f"{root}/{zlib_policy.LICENSE_PATH}")),
+        )
+        row = rows_by_path.get(zlib_policy.DLL_PATH)
+        if (row is None or row[1:4] != (zlib_policy.COMPONENT, zlib_policy.VERSION, "zlib License")
+                or set(_notice_references(row[4])) != set(required)
+                or zlib_policy.evidence_text(record) not in row[5]):
+            raise RuntimeError("zlib inventory row does not match the verified build evidence")
+    except (RuntimeError, ValueError, OSError, KeyError) as exc:
+        errors.append(f"Invalid Windows zlib provenance: {exc}")
 
 
 def _validate_windows_native_licenses(
@@ -649,6 +681,8 @@ def validate_archive(archive: Path, package_root: str) -> tuple[str, ...]:
                     errors.append(f"Notice referenced by {relative} is missing: {notice_ref}")
 
     if "windows" in root.casefold():
+        expected += tuple(f"{root}/{p}" for p in (zlib_policy.SOURCE_PATH, zlib_policy.MANIFEST_PATH, zlib_policy.LICENSE_PATH))
+        _validate_windows_zlib(archive, root, actual_native, {row[0]: row for row in rows}, members, errors)
         _validate_windows_native_licenses(
             archive, root, actual_native, rows, members, errors,
         )

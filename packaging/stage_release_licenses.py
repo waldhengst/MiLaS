@@ -24,6 +24,7 @@ from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 
 from windows_runtime_policy import is_crt_name, is_runtime_installer
+import windows_zlib_policy as zlib_policy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1520,6 +1521,27 @@ def _nuitka_report_provenance(
     return output
 
 
+def _built_zlib_provenance(release_dir: Path, licenses_dir: Path) -> NativeProvenance:
+    """Verify replacement evidence, including the original selected CPython DLL."""
+    record = json.loads((release_dir / zlib_policy.MANIFEST_PATH).read_text(encoding="utf-8"))
+    zlib_policy.validate_evidence(
+        record,
+        source_hash=sha256_file(release_dir / zlib_policy.SOURCE_PATH),
+        dll_hash=sha256_file(release_dir / zlib_policy.DLL_PATH),
+        tcl_hash=sha256_file(release_dir / zlib_policy.TCL_PATH),
+        notice_hash=zlib_policy.license_digest((licenses_dir / Path(zlib_policy.LICENSE_PATH).name).read_bytes()),
+    )
+    original = Path(sys.base_prefix) / "DLLs" / zlib_policy.DLL_PATH
+    if (sha256_file(original) != record["original_dll_sha256"]
+            or sha256_file(Path(sys.base_prefix) / "DLLs" / zlib_policy.TCL_PATH) != record["tcl_sha256"]):
+        raise RuntimeError("zlib replacement evidence does not match the selected CPython runtime")
+    return NativeProvenance(
+        zlib_policy.COMPONENT, zlib_policy.VERSION, "zlib License",
+        f"{zlib_policy.LICENSE_PATH}; {zlib_policy.SOURCE_PATH}; {zlib_policy.MANIFEST_PATH}",
+        zlib_policy.evidence_text(record),
+    )
+
+
 def native_component_rows(
     release_dir: Path,
     runtime: list[tuple[str, str, str]],
@@ -1602,6 +1624,9 @@ def native_component_rows(
         payload_paths = {path.relative_to(release_dir).as_posix() for path in payloads}
         if not numpy_patched_modules or not set(numpy_patched_modules).issubset(payload_paths):
             raise RuntimeError("Windows CRT import manifest has missing or absent NumPy payloads")
+    built_zlib = None
+    if (release_dir / zlib_policy.MANIFEST_PATH).is_file():
+        built_zlib = _built_zlib_provenance(release_dir, licenses_dir)
     source_rpm = release_dir / "SOURCE" / LIBQUADMATH_SOURCE_NAME
     source_rpm_digest = sha256_file(source_rpm) if source_rpm.is_file() else None
     for path in payloads:
@@ -1616,6 +1641,8 @@ def native_component_rows(
                 "PolyForm Noncommercial License 1.0.0", "LICENSE; NOTICE",
                 "Project release executable produced by this build's Nuitka command",
             )
+        elif relative == zlib_policy.DLL_PATH and built_zlib is not None:
+            provenance = built_zlib
         elif relative in numpy_patched_modules:
             patch = numpy_patched_modules[relative]
             source_hash = str(patch["source_sha256"]).casefold()
@@ -1845,6 +1872,8 @@ def stage(
         )
     if nuitka_report is not None and not nuitka_report.is_file():
         raise RuntimeError(f"Nuitka compilation report is missing: {nuitka_report.name}")
+    if platform_name == "Windows" and not (release_dir / zlib_policy.MANIFEST_PATH).is_file():
+        raise RuntimeError("Windows staging requires the verified standalone zlib build evidence")
     licenses_dir = release_dir / "LICENSES"
     if licenses_dir.exists():
         shutil.rmtree(licenses_dir)

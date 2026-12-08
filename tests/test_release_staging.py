@@ -1689,9 +1689,29 @@ def test_archive_validator_still_rejects_unresolved_native_rows(tmp_path):
         raise AssertionError("archive validator accepted an unresolved native payload")
 
 
-def test_windows_validator_enforces_openblas_kiwisolver_and_external_crt(tmp_path):
+def test_windows_validator_enforces_openblas_kiwisolver_and_external_crt(tmp_path, monkeypatch):
     root = "MiLaS-windows-x64"
+    policy = _ARCHIVE_VALIDATOR.zlib_policy
+    source = b"fixture pinned zlib source"
+    source_digest = hashlib.sha256(source).hexdigest()
+    monkeypatch.setattr(policy, "SOURCE_SHA256", source_digest)
+    native_digest = hashlib.sha256(b"MZ fixture native file").hexdigest()
+    record = {
+        "version": policy.VERSION, "source_url": policy.SOURCE_URL,
+        "source_sha256": source_digest, "build_command": policy.BUILD_COMMAND,
+        "architecture": "x64", "dll_sha256": native_digest, "tcl_sha256": native_digest,
+        "original_dll_sha256": "1" * 64, "original_dll_version": "1.3.1",
+        "required_exports": ["deflate", "inflate", "zlibVersion"],
+        "msvc_toolset": "14.51.36231", "system_vcruntime140_version": "14.51.36247.0",
+        "dynamic_example_test": "passed", "tcl_roundtrip_test": "passed",
+        "loaded_zlib_version": policy.VERSION,
+    }
     native = {
+        policy.DLL_PATH: (policy.COMPONENT, policy.VERSION, "zlib License",
+                          "; ".join((policy.LICENSE_PATH, policy.SOURCE_PATH, policy.MANIFEST_PATH)),
+                          policy.evidence_text(record)),
+        policy.TCL_PATH: ("Tcl/Tk", "Tcl 8.6.15; Tk 8.6", "Tcl license",
+                          "LICENSES/Tcl-license.terms", "Tcl fixture"),
         "MiLaS.exe": ("MiLaS standalone executable", "0.1.0", "PolyForm Noncommercial License 1.0.0", "LICENSE; NOTICE", "build output"),
             "numpy/_core/_multiarray_umath.cp312-win_amd64.pyd": (
                 "Python distribution numpy", "2.5.4", "BSD-3-Clause",
@@ -1769,6 +1789,9 @@ def test_windows_validator_enforces_openblas_kiwisolver_and_external_crt(tmp_pat
                 else:
                     body = "fixture license"
                 handle.writestr(f"{root}/{extra}", body)
+            handle.writestr(f"{root}/{policy.SOURCE_PATH}", source)
+            handle.writestr(f"{root}/{policy.MANIFEST_PATH}", json.dumps(record))
+            handle.writestr(f"{root}/{policy.LICENSE_PATH}", (licenses_root / Path(policy.LICENSE_PATH).name).read_bytes())
             for relative in fixture_native:
                 handle.writestr(f"{root}/{relative}", b"MZ fixture native file")
 

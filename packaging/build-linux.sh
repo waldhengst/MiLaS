@@ -200,7 +200,7 @@ for required in \
     fi
 done
 mkdir -p deliverables
-tar -C "$ROOT_DIR/build/release" -czf "$archive" MiLaS-linux-x86_64
+tar --owner=0 --group=0 --numeric-owner -C "$ROOT_DIR/build/release" -czf "$archive" MiLaS-linux-x86_64
 # Inspect archive members directly. A tar | grep -q pipeline can make tar exit
 # with SIGPIPE under pipefail after grep finds an early match.
 "$build_env_python" packaging/verify_release_archive.py "$archive" MiLaS-linux-x86_64

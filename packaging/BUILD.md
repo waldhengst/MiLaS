@@ -115,7 +115,9 @@ directories; checks for NumPy's `_multiarray_umath` and `_umath_linalg` native
 extensions and Matplotlib's rc/font data; and verifies Tcl/Tk payloads before
 staging notices. After tar creation, a Python archive-member validator checks
 the exact expected paths directly. This avoids a `tar | grep -q` false failure
-under shell `pipefail`.
+under shell `pipefail`. The tar archive stores numeric owner/group IDs 0/0
+without local user or group names. Build in a neutral user profile because
+compiled runtimes may also contain build paths.
 
 Run the build on a Linux system meeting the requirements above, then inspect
 and test the resulting archive locally. The script writes
@@ -206,8 +208,10 @@ system libraries used by Tcl/Tk and Matplotlib.
 ### Windows x86_64
 
 Build on Windows 10/11 x64 or Windows Server 2022 x64 with the Visual Studio
-C++ build tools (`dumpbin.exe`) available on `PATH`. Run from PowerShell in the
-project root:
+C++ build tools (`dumpbin.exe`, `cl.exe`, and `nmake.exe`) available on `PATH`.
+Use an x64 Visual Studio Developer PowerShell under a neutral build user.
+Run from the project root without redirecting native stderr into a pipeline
+(on Windows PowerShell 5.1 that can abort on ordinary tool status messages):
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
@@ -235,6 +239,29 @@ host and target systems. It must be at least as recent as the runtime required
 by the compiled application and native dependencies. Visual Studio C++ build
 tools are still required on the build host, but no REDIST source directory is
 needed. No Microsoft runtime DLLs or installers are included in the archive.
+
+Before the CRT audit, `prepare_windows_zlib.py` downloads the pinned official
+zlib 1.4 source ZIP from https://www.zlib.net/zlib14.zip and verifies its
+SHA-256 (`38bc7ed1c8ac3c870a159623deacf74a46c393ae1ad23f1dca1ed8e272deb058`).
+For offline or interrupted builds, set `MILAS_ZLIB_SOURCE_ARCHIVE` to the
+absolute path of a previously downloaded official `zlib14.zip`, for example
+`$env:MILAS_ZLIB_SOURCE_ARCHIVE = 'C:\build-inputs\zlib14.zip'` in PowerShell.
+The local archive is subject to the same size, pinned SHA-256, and ZIP-member
+checks as a download. An invalid or missing explicitly selected local file
+fails the build; the local path is not recorded in release evidence. Unset the
+variable to use the normal upstream download.
+It builds the unchanged upstream `win32/Makefile.msc` with MSVC x64, confirms
+that the original staged zlib and Tcl DLLs match the selected CPython runtime,
+and verifies the new DLL's architecture, version, required Tcl exports and
+system CRT imports. The upstream dynamic example and a Tcl compression
+roundtrip in an isolated CPython copy must pass with the replacement actually
+loaded. The original uv-managed Python installation is not changed. Only the
+standalone zlib DLL is replaced. The source ZIP, path-free build evidence
+(`SOURCE/ZLIB-BUILD.json`), and zlib license accompany the replacement; build
+intermediates, test Python and PDBs stay outside the release. The license
+stager and final validator check hashes of the source ZIP, zlib DLL, Tcl DLL,
+and license. These hashes reconcile the build record and archive; they do not
+constitute independent proof of a reproducible binary build.
 
 `prepare_windows_crt.py` scans the native files with `dumpbin` and checks PE
 `OriginalFilename` metadata to identify app-local CRTs, including renamed

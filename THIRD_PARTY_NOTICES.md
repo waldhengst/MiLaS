@@ -63,9 +63,13 @@ identified as the libffi ABI 8 runtime and carries the upstream MIT license in
 `packaging/licenses/libffi-LICENSE.txt`. Its PE image does not encode the
 upstream libffi release version, so the inventory records that version as
 unavailable instead of inferring it from the uv version or DLL name.
-`zlib1.dll` is classified from its PE ProductVersion and exact source hash.
-The supported releases (1.3.2 and 1.4) carry their corresponding zlib license
-texts in `packaging/licenses/`.
+The standalone `zlib1.dll` used by Tcl is built from the unmodified official
+zlib 1.4 source (https://www.zlib.net/zlib14.zip) with the upstream MSVC
+Makefile. The selected CPython installation is not modified. The release
+includes the verified source ZIP, a path-free build record linking the
+replacement DLL and Tcl DLL to their hashes, and the zlib license at
+`LICENSES/zlib-1.4-LICENSE.txt`. This separate DLL is not attributed to the
+original CPython distribution. Python's own statically linked zlib is separate.
 
 The Windows build rewrites NumPy extension import tables that refer to its
 hash-suffixed `msvcp140` DLL so they request `msvcp140.dll` instead. The original

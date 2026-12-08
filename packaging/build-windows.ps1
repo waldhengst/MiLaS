@@ -8,8 +8,13 @@ Write-Output "Python package manager: $UvVersion"
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'Build must run on x86_64 Windows.'
 }
-if (-not (Get-Command dumpbin.exe -ErrorAction SilentlyContinue)) {
-    throw 'Build requires the Visual Studio C++ build tools with dumpbin.exe on PATH.'
+foreach ($Tool in @('dumpbin.exe', 'cl.exe', 'nmake.exe')) {
+    if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) {
+        throw "Build requires the Visual Studio C++ build tools: $Tool is missing from PATH."
+    }
+}
+if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+    throw 'Build requires an x64 Visual Studio developer shell.'
 }
 
 $Build = Join-Path $Root 'build\deploy'
@@ -66,6 +71,9 @@ foreach ($Pattern in @(
         throw "Nuitka did not stage a required NumPy native extension without the obsolete plugin: $Pattern"
     }
 }
+# Replace the Tcl zlib DLL before the CRT audit captures payload hashes.
+uv run --no-sync python packaging\prepare_windows_zlib.py $Dist (Join-Path $Build 'zlib-build')
+if ($LASTEXITCODE -ne 0) { throw 'Verified zlib build or compatibility test failed.' }
 $CrtManifest = Join-Path $Build 'windows-crt-manifest.json'
 uv run --no-sync python packaging\prepare_windows_crt.py $Dist `
     --manifest $CrtManifest `
@@ -101,7 +109,10 @@ $RequiredReleaseFiles = @(
     'LICENSES\Tcl-Tk-runtime-files.txt',
     'LICENSES\Tcl-license.terms',
     'LICENSES\Tk-license.terms',
-    'LICENSES\OpenSSL-Apache-2.0.txt'
+    'LICENSES\OpenSSL-Apache-2.0.txt',
+    'LICENSES\zlib-1.4-LICENSE.txt',
+    'SOURCE\zlib14.zip',
+    'SOURCE\ZLIB-BUILD.json'
 )
 foreach ($RelativePath in $RequiredReleaseFiles) {
     $RequiredPath = Join-Path $Release $RelativePath
