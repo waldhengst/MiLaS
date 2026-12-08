@@ -1911,3 +1911,56 @@ def test_staged_educational_documentation(tmp_path):
         assert "Matplotlib's bundled fonts" in (release / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         assert not (release / "assets/branding/future-design.png").exists()
         assert not (release / "assets/branding/social-preview.png").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CPython ELF relocation")
+@pytest.mark.parametrize("case", ["match", "different-bytes", "tool-fails", "outside-prefix"])
+def test_relocated_cpython_provenance_requires_reproduced_hash(tmp_path, monkeypatch, case):
+    prefix = tmp_path / "python"
+    libdir = (tmp_path / "other" if case == "outside-prefix" else prefix) / "lib"
+    libdir.mkdir(parents=True)
+    soname = "libpython3.12.so.1.0"
+    source = libdir / soname
+    source.write_bytes(b"original library fixture")
+    release = tmp_path / "release"
+    release.mkdir()
+    payload = release / soname
+    payload.write_bytes(b"relocated library fixture" if case != "different-bytes" else b"other bytes")
+    monkeypatch.setattr(_STAGER.sys, "base_prefix", str(prefix))
+    monkeypatch.setattr(_STAGER.sys, "executable", str(tmp_path / "venv/bin/python"))
+    monkeypatch.setattr(_STAGER.sysconfig, "get_config_var", lambda key: {
+        "INSTSONAME": soname, "LIBDIR": str(libdir),
+    }.get(key))
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert command[:-1] == [str(tmp_path / "venv/bin/patchelf"),
+                               "--force-rpath", "--set-rpath", "$ORIGIN"]
+        assert kwargs["check"] is True
+        trial = Path(command[-1])
+        assert trial != source and trial != payload
+        assert trial.read_bytes() == b"original library fixture"
+        if case == "tool-fails":
+            raise _STAGER.subprocess.CalledProcessError(1, command)
+        trial.write_bytes(b"relocated library fixture")
+
+    monkeypatch.setattr(_STAGER.subprocess, "run", run)
+    monkeypatch.setattr(_STAGER, "_python_provenance_index", lambda *args: {})
+    monkeypatch.setattr(_STAGER, "_host_library_candidates", lambda: [])
+    monkeypatch.setattr(_STAGER, "elf_build_id", lambda path: None)
+    digest = _STAGER.sha256_file(payload)
+    index = _STAGER._native_provenance_index(
+        release / "LICENSES", {digest}, {soname}, set(), [payload]
+    )
+    assert source.read_bytes() == b"original library fixture"
+    assert _STAGER.sha256_file(payload) == digest
+    if case == "match":
+        assert index[digest].component == "CPython runtime"
+        assert index[digest].license == "PSF-2.0"
+        assert digest in index[digest].evidence
+        assert _STAGER.sha256_file(source) in index[digest].evidence
+        assert str(tmp_path) not in index[digest].evidence
+    else:
+        assert digest not in index
+    assert len(calls) == (0 if case == "outside-prefix" else 1)

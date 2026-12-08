@@ -16,6 +16,7 @@ import ssl
 import sysconfig
 import subprocess
 import sys
+import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
@@ -1274,6 +1275,44 @@ def _host_library_candidates() -> list[Path]:
     return sorted(candidates)
 
 
+def _linux_relocated_cpython_provenance(payload: Path) -> NativeProvenance | None:
+    """Reproduce Nuitka's RPATH rewrite and require an exact payload hash."""
+    if sys.platform != "linux":
+        return None
+    soname = sysconfig.get_config_var("INSTSONAME")
+    libdir = sysconfig.get_config_var("LIBDIR")
+    if not soname or not libdir or payload.name != soname:
+        return None
+    if not re.fullmatch(r"libpython[0-9.]+\.so(?:\.[0-9.]+)?", soname):
+        return None
+    try:
+        source = (Path(libdir) / soname).resolve(strict=True)
+        if not source.is_file() or not source.is_relative_to(Path(sys.base_prefix).resolve()):
+            return None
+        # Use the pinned patchelf from the dedicated build environment.
+        patchelf = Path(sys.executable).parent / "patchelf"
+        source_hash = sha256_file(source)
+        payload_hash = sha256_file(payload)
+        with tempfile.TemporaryDirectory() as work:
+            trial = Path(work) / soname
+            shutil.copyfile(source, trial)
+            subprocess.run(
+                [str(patchelf), "--force-rpath", "--set-rpath", "$ORIGIN", str(trial)],
+                check=True, capture_output=True, timeout=30,
+            )
+            if sha256_file(trial) != payload_hash:
+                return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return NativeProvenance(
+        "CPython runtime", sys.version.split()[0], "PSF-2.0",
+        "LICENSES/Python-PSF-2.0-CPython-3.12.16.txt",
+        f"Selected CPython interpreter library {soname}; source SHA-256 {source_hash}; "
+        f"exact payload SHA-256 {payload_hash} reproduced with patchelf "
+        "--force-rpath --set-rpath $ORIGIN on a temporary source copy",
+    )
+
+
 def _native_provenance_index(
     licenses_dir: Path,
     required_hashes: set[str],
@@ -1285,6 +1324,12 @@ def _native_provenance_index(
     index = _python_provenance_index(runtime_names or set(), python_source)
     if os.name == "nt":
         return index
+    for payload in required_payloads or []:
+        digest = sha256_file(payload)
+        if digest in required_hashes and digest not in index:
+            provenance = _linux_relocated_cpython_provenance(payload)
+            if provenance is not None:
+                index[digest] = provenance
     # The actual deployment name can be the versioned ELF target while
     # ldconfig exposes a SONAME alias. Do not prefilter by basename: require
     # an exact content hash, then verify dpkg ownership and its copyright
