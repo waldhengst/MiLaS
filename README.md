@@ -208,10 +208,11 @@ remain subject to their own terms, as described in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <!-- platform:linux:start -->
-**Linux runtime notice:** The Linux standalone package uses and bundles
-`libquadmath` under GNU LGPL 2.1-or-later. The license text and corresponding
-GCC source are included in the archive under `LICENSES/GNU-LGPL-2.1.txt` and
-`SOURCE/gcc-8.5.0-28.el8_10.alma.1.src.rpm`, respectively. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the
+**Linux runtime notice:** MiLaS v1.0.0 uses and bundles `libquadmath` under
+GNU LGPL 2.1-or-later in its Linux standalone distribution. The license text
+and corresponding GCC source are in `LICENSES/GNU-LGPL-2.1.txt` and
+`SOURCE/gcc-8.5.0-28.el8_10.alma.1.src.rpm` in that archive. For other releases,
+see the applicable runtime notices and source materials included with the
+actual package. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the
 [LGPL section 6 additional permission](LGPL-2.1-Section-6-Additional-Permission.md).
 <!-- platform:linux:end -->
