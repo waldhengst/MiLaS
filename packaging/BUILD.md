@@ -48,15 +48,42 @@ Output: `build/deploy/MiLaS.dist/MiLaS.bin` and `build/deploy/nuitka-report.xml`
 
 ### Windows x64
 
-Use Windows 10/11 x64, uv, and an x64 Visual Studio Developer PowerShell with
-the C++ build tools installed. The script installs uv-managed CPython 3.12.16.
-Run it directly (in PowerShell 5.1, do not pipe native stderr into Tee-Object).
+Use Windows 10/11 x64, uv, and Visual Studio with the C++ x64 build tools
+installed. The script installs uv-managed CPython 3.12.16. Start a fresh
+64-bit PowerShell, not an already initialized x86 Developer PowerShell.
+A separate x64 Developer PowerShell shortcut is not required. For the tested
+Visual Studio 2026 Community installation, initialize the environment as follows
+(adjust the installation path for other versions or editions):
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+& 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+```
+
+Check that `[Environment]::Is64BitProcess` is `True`,
+`$env:PROCESSOR_ARCHITECTURE` is `AMD64`, and both
+`$env:VSCMD_ARG_HOST_ARCH` and `$env:VSCMD_ARG_TGT_ARCH` are `x64`.
+Ensure `uv` is on PATH (if installed under `$HOME\.local\bin`, add that
+directory to PATH). Return to the repository root and run the script directly
+(in PowerShell 5.1, do not pipe native stderr into Tee-Object).
 
 ```powershell
 .\packaging\build-windows.ps1
 ```
 
 Output: `build/deploy/MiLaS.dist/MiLaS.exe` and `build/deploy/nuitka-report.xml`.
+
+Run the application tests using the interpreter from the actual build environment:
+
+```bash
+# Linux (use a graphical session or xvfb-run -a)
+.venv-xft/bin/python -m pytest -q
+```
+
+```powershell
+# Windows
+.\.venv\Scripts\python.exe -m pytest -q
+```
 
 ## Package the application
 
@@ -135,7 +162,9 @@ corresponding source. In particular:
   section 6(b). Changed libraries require a new source/license review.
 - Windows CRT: verify redistribution rights for the exact shipped DLLs under
   the applicable Visual Studio terms and REDIST list, including any renamed
-  NumPy copies. Do not remove imported DLLs without a working alternative.
+  NumPy copies. Check their versions against the compiler's runtime requirements.
+  A valid signature alone does not establish redistribution rights or compatibility.
+  Do not remove imported DLLs without a working alternative.
   The v1.0.0 external VC++ Redistributable method is a fallback, not an automatic
   build step. Check the actual Tcl zlib DLL version and its security exposure
   before approving the unmodified runtime. If intervention is necessary, use
@@ -144,10 +173,14 @@ corresponding source. In particular:
   the CRT rights and zlib review have been resolved.
 
 Record the actual components, versions, license/source references and included
-materials in a short `THIRD_PARTY_RUNTIME.md` in the package. Update the copied
-README and notices to match the actual runtime and prerequisites, including
-LGPL notices where applicable. Remove inapplicable reference materials. Keep
-local evidence and full reports outside the package.
+materials in a short `THIRD_PARTY_RUNTIME.md` in the package. For unchanged
+components, refer to the verified inventory of the previous release and record
+any differences. Update the copied README and notices to match the actual
+runtime and prerequisites, including LGPL notices where applicable. Remove
+inapplicable platform-specific notices or clearly label historical references;
+ensure that local document links resolve. Keep local evidence and full reports
+outside the package. An archive with unresolved release blockers is a local
+test candidate only.
 
 ### Create the release candidate
 

@@ -60,9 +60,11 @@ Download the appropriate standalone archive from
 
 ### Windows
 
-MiLaS requires the latest supported Microsoft Visual C++ Redistributable (x64).
-If it is missing or outdated, install it directly from
-[Microsoft](https://aka.ms/vc14/vc_redist.x64.exe).
+The Windows v1.0.0 archive requires the latest supported Microsoft Visual C++
+Redistributable (x64). If it is missing or outdated, install it directly from
+[Microsoft](https://aka.ms/vc14/vc_redist.x64.exe). Other releases may have
+different runtime requirements; consult the runtime notes included with the
+actual archive.
 
 1. Extract `MiLaS-windows-x64.zip`.
 2. Open the `MiLaS-windows-x64` folder.
