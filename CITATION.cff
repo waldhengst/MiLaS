@@ -4,7 +4,7 @@ title: "MiLaS – Milanković Lab for Solar Insolation"
 type: software
 authors:
   - family-names: waldhengst
-version: 1.0.0
+version: 1.1.0
 repository-code: "https://github.com/waldhengst/MiLaS"
 url: "https://github.com/waldhengst/MiLaS"
 license: PolyForm-Noncommercial-1.0.0

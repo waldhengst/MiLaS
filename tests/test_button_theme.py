@@ -64,6 +64,12 @@ class _FakeCanvas:
     def focus_set(self):
         self.focused = True
 
+    def winfo_exists(self):
+        return True
+
+    def focus_lastfor(self):
+        return self if self.focused else None
+
     def grab_set(self):
         self.grabbed = True
 
@@ -88,11 +94,11 @@ class _FakeFont:
     [
         "Today",  # Reference Parameters
         "Today",  # Comparison Parameters
-        "Minimum Eccentricity",
-        "Maximum Eccentricity",
-        "Minimum Obliquity",
-        "Maximum Obliquity",
-        "Opposite Precession Phase",
+        "e min",
+        "e max",
+        "ε min",
+        "ε max",
+        "γ + 180°",
     ],
 )
 def test_sidebar_buttons_have_outer_border_and_stable_states(monkeypatch, label):
@@ -138,7 +144,6 @@ def test_sidebar_buttons_have_outer_border_and_stable_states(monkeypatch, label)
     assert button.options["bg"] == milas_app.BUTTON_STATE_COLORS["hover"][0]
     assert button.items[label_item]["fill"] == milas_app.BUTTON_STATE_COLORS["hover"][1]
     assert border.options["bg"] == milas_app.BUTTON_HOVER_BORDER
-    button.after_calls.pop(0)()
     button.bindings["<ButtonPress-1>"](type("Event", (), {})())
     assert_fixed_height()
     assert button.options["bg"] == milas_app.BUTTON_PRESSED_BG
@@ -149,7 +154,6 @@ def test_sidebar_buttons_have_outer_border_and_stable_states(monkeypatch, label)
     button.bindings["<FocusIn>"](None)
     assert_fixed_height()
     assert border.options["bg"] == milas_app.BUTTON_BORDER
-    button.after_calls.pop(0)()
     button.bindings["<ButtonRelease-1>"](type("Event", (), {"x": 50, "y": 10})())
     assert button.options["bg"] == milas_app.BUTTON_STATE_COLORS["hover"][0]
     assert button.grabbed is False
@@ -162,6 +166,17 @@ def test_sidebar_buttons_have_outer_border_and_stable_states(monkeypatch, label)
     assert button.options["bg"] == milas_app.BUTTON_STATE_COLORS["normal"][0]
     assert border.options["bg"] == milas_app.BUTTON_BORDER
 
+    # Window deactivation/reactivation retains mouse-origin focus.
+    button.bindings["<FocusOut>"](None)
+    button.after_calls.pop(0)()
+    button.bindings["<FocusIn>"](None)
+    assert border.options["bg"] == milas_app.BUTTON_BORDER
+
+    # Moving focus elsewhere and back restores keyboard focus indication.
+    button.focused = False
+    button.bindings["<FocusOut>"](None)
+    button.after_calls.pop(0)()
+    button.focused = True
     button.bindings["<FocusIn>"](None)
     assert border.options["bg"] == milas_app.BUTTON_FOCUS
     assert "<KeyPress-space>" not in button.bindings
@@ -214,13 +229,15 @@ class _SliderCanvasStub:
         self.ovals.append((coords, options))
 
 
-def test_focused_slider_draws_no_extra_handle_focus_ring():
+@pytest.mark.parametrize("accent", [milas_app.REFERENCE_COLOR, milas_app.COMPARISON_COLOR])
+def test_focused_slider_draws_no_extra_handle_focus_ring(accent):
     slider = _SliderCanvasStub()
+    slider._accent = accent
     milas_app.ParameterSlider._redraw(slider)
 
     # Focus still highlights the active track, but draws only the normal handle.
-    assert slider.lines[1][1]["fill"] == "#347eae"
+    assert slider.lines[1][1]["fill"] == accent
     assert len(slider.ovals) == 1
     coords, options = slider.ovals[0]
     assert coords == (43.5, 6.5, 56.5, 19.5)
-    assert options["outline"] == "#f7f8f9"
+    assert options["outline"] == accent

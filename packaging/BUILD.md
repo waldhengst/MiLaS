@@ -14,6 +14,9 @@ uv run --no-sync pytest
 uv run --no-sync milas
 ```
 
+On Windows, run pytest with `--capture=sys` (see the Windows test command
+below).
+
 ## Build standalone applications
 
 Use a neutral build account (including neutral paths and Git identity) and a
@@ -82,8 +85,12 @@ Run the application tests using the interpreter from the actual build environmen
 
 ```powershell
 # Windows
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -q -rs --capture=sys
 ```
+
+Use `--capture=sys` on Windows to avoid intermittent Tcl/Tk initialization
+errors observed with pytest's default file-descriptor capture. The `-rs` option
+reports the reasons for any skipped tests. See [pytest issue #10364](https://github.com/pytest-dev/pytest/issues/10364).
 
 ## Package the application
 

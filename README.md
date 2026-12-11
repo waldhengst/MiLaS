@@ -81,13 +81,14 @@ MiLaS provides two independent sets of orbital parameters: **Reference** and
 
 | Parameter | Meaning | Range | Approximate present-day value |
 | --- | --- | --- | --- |
-| Eccentricity | Shape of Earth's orbit | 0.0010–0.0679 | 0.0167 |
-| Obliquity | Tilt of Earth's rotational axis | 22.10–24.50° | 23.44° |
-| Precession | Position of the northern winter solstice relative to perihelion | 0–359° | 347° |
+| Eccentricity (e) | Shape of Earth's orbit | 0.0010–0.0679 | 0.0167 |
+| Obliquity (ε) | Tilt of Earth's rotational axis | 22.10–24.50° | 23.44° |
+| Precession (γ) | Position of the northern winter solstice relative to perihelion | 0–359° | 347° |
 
 The **Today** button resets the respective configuration to present-day values.
-The Comparison panel also provides presets for minimum and maximum eccentricity,
-minimum and maximum obliquity, and the opposite precession phase.
+The **Quick Presets (Comparison)** panel provides minimum and maximum eccentricity
+(e min / e max), minimum and maximum obliquity (ε min / ε max), and the opposite
+precession phase (γ + 180°).
 
 The plots update when a slider is released.
 
@@ -105,8 +106,8 @@ not drawn to scale.
 ### Seasonal globes
 
 The two globes show instantaneous top-of-atmosphere (TOA) insolation differences
-(**Comparison − Reference**, in W/m²) at the Northern Hemisphere's summer and
-winter solstices.
+(**Comparison − Reference**, labelled **ΔTOA** in W/m²) at the June and
+December solstices.
 
 Blue indicates less incoming solar radiation in Comparison, red indicates more.
 The shared colour scale is intentionally limited to ±250 W/m² to improve the
@@ -117,12 +118,12 @@ The blue axis and **N** marker identify Earth's rotational axis and North Pole.
 Press **Space** to pause or resume the automatic Earth rotation.
 
 <p align="center">
-  <img src="assets/screenshots/seasonal-globes.png" alt="Instantaneous insolation differences at the northern summer and winter solstices.">
+  <img src="assets/screenshots/seasonal-globes.png" alt="Instantaneous insolation differences at the June and December solstices.">
 </p>
 
 ### Comparison table
 
-The **Comparison vs Reference** table compares orbital parameters and Earth–Sun
+The **Orbital Comparison** table compares orbital parameters and Earth–Sun
 distances at both solstices, including their differences.
 
 <p align="center">
