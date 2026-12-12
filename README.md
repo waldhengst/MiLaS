@@ -90,7 +90,7 @@ The **Quick Presets (Comparison)** panel provides minimum and maximum eccentrici
 (e min / e max), minimum and maximum obliquity (ε min / ε max), and the opposite
 precession phase (γ + 180°).
 
-The plots update when a slider is released.
+The plots update as you move a slider.
 
 ### Orbital visualization
 

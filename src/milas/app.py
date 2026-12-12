@@ -47,6 +47,7 @@ STACKED_CANVAS_SIZE = (
     833, sum(STACKED_PANEL_HEIGHTS) + 3 * STACKED_PANEL_GAP,
 )
 SIDEBAR_WIDTH = 306
+GLOBE_RENDER_SIZE = 160
 WINDOW_ICON_SIZES = (16, 20, 22, 24, 28, 32, 40, 48, 64, 96, 128)
 APP_SHORT_NAME = "MiLaS"
 APP_FULL_NAME = "Milanković Lab for Solar Insolation"
@@ -121,27 +122,27 @@ def place_orbit_labels(ax, events, obstacles, legend):
         half_w, half_h = size.width / 2, size.height / 2
         outward = np.arctan2(*(anchor - center)[::-1])
         offsets = (0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8)
+        # Check candidates in the original gap/turn order, but evaluate
+        # their rectangular collisions in one vectorized operation.
+        angles = outward + np.asarray(offsets) * np.pi / 8
+        directions = np.column_stack((np.cos(angles), np.sin(angles)))
+        gaps = np.asarray((12, 22, 36, 54, 76, 105, 145))
+        distances = (gaps[:, None] + np.abs(directions[:, 0]) * half_w
+                     + np.abs(directions[:, 1]) * half_h)
+        deltas = (distances[..., None] * directions).reshape(-1, 2)
+        centers = anchor + deltas
+        lower = centers - (half_w + 3, half_h + 3)
+        upper = centers + (half_w + 3, half_h + 3)
+        valid = ((lower >= available.p0) & (upper <= available.p1)).all(axis=1)
+        for other in occupied:
+            valid &= ((upper < other.p0) | (lower > other.p1)).any(axis=1)
         chosen = None
-        for gap in (12, 22, 36, 54, 76, 105, 145):
-            for turn in offsets:
-                angle = outward + turn * np.pi / 8
-                direction = np.array([np.cos(angle), np.sin(angle)])
-                delta = direction * (gap + abs(direction[0]) * half_w
-                                      + abs(direction[1]) * half_h)
-                x, y = anchor + delta
-                box = Bbox.from_bounds(x-half_w, y-half_h, 2*half_w, 2*half_h).padded(3)
-                if not (available.contains(*box.p0) and available.contains(*box.p1)):
-                    continue
-                if any(box.overlaps(other) for other in occupied):
-                    continue
-                padded = box.padded(5)
-                hits = ((points[:, 0] >= padded.x0) & (points[:, 0] <= padded.x1)
-                        & (points[:, 1] >= padded.y0) & (points[:, 1] <= padded.y1))
-                if hits.any():
-                    continue
-                chosen = (delta, box)
-                break
-            if chosen is not None:
+        for index in np.flatnonzero(valid):
+            lo, hi = lower[index] - 5, upper[index] + 5
+            hits = ((points[:, 0] >= lo[0]) & (points[:, 0] <= hi[0])
+                    & (points[:, 1] >= lo[1]) & (points[:, 1] <= hi[1]))
+            if not hits.any():
+                chosen = (deltas[index], Bbox.from_extents(*lower[index], *upper[index]))
                 break
         if chosen is None:
             # Keep the label visible even if an unusually small viewport cannot
@@ -532,6 +533,23 @@ class VerticalScrollArea(tk.Frame):
         self.canvas.yview_scroll(units, "units")
 
 
+class DashboardCanvas(FigureCanvasTkAgg):
+    """Exclude animated images from the static background of a full draw."""
+
+    def draw(self):
+        # Matplotlib includes animated AxesImages in a regular axes draw.
+        # The draw-event callback paints them on a clean background instead.
+        images = [image for ax in self.figure.axes for image in ax.images
+                  if image.get_animated() and image.get_visible()]
+        for image in images:
+            image.set_visible(False)
+        try:
+            super().draw()
+        finally:
+            for image in images:
+                image.set_visible(True)
+
+
 class ParameterSlider(tk.Canvas):
     """A compact, theme-independent slider with an active track and round thumb."""
 
@@ -547,6 +565,7 @@ class ParameterSlider(tk.Canvas):
         self._dragging = False
         self._focused = False
         self._hovered = False
+        self._track_items = None
         self.bind("<Configure>", self._redraw, add="+")
         self.bind("<ButtonPress-1>", self._press, add="+")
         self.bind("<B1-Motion>", self._drag, add="+")
@@ -564,9 +583,9 @@ class ParameterSlider(tk.Canvas):
     value = get
 
     def set(self, value):
-        self._scale_variable.set(
-            min(self._maximum, max(self._minimum, int(round(float(value))))),
-        )
+        value = min(self._maximum, max(self._minimum, int(round(float(value)))))
+        if value != self.get():
+            self._scale_variable.set(value)
 
     setValue = set
 
@@ -583,26 +602,31 @@ class ParameterSlider(tk.Canvas):
     def _redraw(self, *_args):
         if not self.winfo_exists():
             return
-        width = max(1, self.winfo_width())
         height = max(1, self.winfo_height())
         left, right = self._track_bounds()
         center_y = height / 2
         thumb_x = self._value_x()
         active = self._accent
-        self.delete("all")
-        self.create_line(
-            left, center_y, right, center_y, fill=SLIDER_TRACK, width=4,
-            capstyle="round",
-        )
-        self.create_line(
-            left, center_y, thumb_x, center_y, fill=active, width=4,
-            capstyle="round",
-        )
-        self.create_oval(
-            thumb_x - 6.5, center_y - 6.5, thumb_x + 6.5, center_y + 6.5,
+        track = (left, center_y, right, center_y)
+        fill = (left, center_y, thumb_x, center_y)
+        thumb = (thumb_x - 6.5, center_y - 6.5,
+                 thumb_x + 6.5, center_y + 6.5)
+        thumb_style = dict(
             fill=TEXT_PRIMARY if not self._hovered else "#ffffff",
-            outline=active if self._focused else TEXT_PRIMARY, width=1.2,
+            outline=active if self._focused else TEXT_PRIMARY,
         )
+        if self._track_items is None:
+            self._track_items = (
+                self.create_line(*track, fill=SLIDER_TRACK, width=4, capstyle="round"),
+                self.create_line(*fill, fill=active, width=4, capstyle="round"),
+                self.create_oval(*thumb, width=1.2, **thumb_style),
+            )
+        else:
+            track_item, fill_item, thumb_item = self._track_items
+            self.coords(track_item, *track)
+            self.coords(fill_item, *fill)
+            self.coords(thumb_item, *thumb)
+            self.itemconfigure(thumb_item, **thumb_style)
 
     def _set_from_x(self, x):
         left, right = self._track_bounds()
@@ -625,7 +649,6 @@ class ParameterSlider(tk.Canvas):
         self._dragging = False
         if was_dragging:
             self._set_from_x(event.x)
-            self._redraw()
             self.event_generate("<<ParameterSliderReleased>>", when="tail")
         return "break"
 
@@ -658,6 +681,10 @@ class ParameterSlider(tk.Canvas):
 
     def _focus_out(self, _event):
         self._focused = False
+        if self._dragging:
+            # End an interrupted drag even if the mouse release is lost.
+            self._dragging = False
+            self.event_generate("<<ParameterSliderReleased>>", when="tail")
         self._redraw()
 
 
@@ -744,72 +771,84 @@ def draw_pole_extensions_2d(ax, direction):
     ax._pole_axis_artists = artists
 
 
-def render_globe_image(state, rotation_rad, size=160):
+def render_globe_image(state, rotation_rad, size=GLOBE_RENDER_SIZE):
     """Rasterize an orthographic insolation-difference map for animation."""
     camera = state["camera"]
     axis = state["spin_axis"]
-    right, up = globe_screen_basis(camera)
-
+    texture = state["texture"]
+    image_height, image_width = texture.shape[:2]
     prime_meridian = state["prime_meridian"]
     east = state["east"]
+    # Projection, latitude sampling and illumination are fixed as the
+    # geographic texture rotates. In the app, a new globe state or camera
+    # change invalidates both, so a single cache is sufficient.
+    key = (size, image_height, *camera, *axis, *prime_meridian, *east,
+           state["declination"], state["reference_declination"],
+           state["radius_au"], state["reference_radius_au"],
+           id(state["cmap"]), id(state["norm"]))
+    cached = state.get("_render_cache")
+    if cached is None or cached[0] != key:
+        right, up = globe_screen_basis(camera)
+        coords = np.linspace(-1.0, 1.0, size, dtype=float)
+        screen_x, screen_y = np.meshgrid(coords, coords)
+        radius_sq = screen_x**2 + screen_y**2
+        inside = radius_sq <= 1.0
+        depth = np.sqrt(np.maximum(1.0 - radius_sq, 0.0))
+        points = (screen_x[..., None] * right + screen_y[..., None] * up
+                  + depth[..., None] * camera)
+        latitude = np.arcsin(np.clip(points @ axis, -1.0, 1.0))
+        texture_row = np.clip((0.5 - latitude / np.pi) * (image_height - 1),
+                              0, image_height - 1)
+        row0 = np.floor(texture_row).astype(int)
+        row1 = np.minimum(row0 + 1, image_height - 1)
+        row_fraction = (texture_row - row0)[..., None]
+        latitude_deg = np.rad2deg(latitude)
+        latitude_grid = np.abs((latitude_deg + 10.0) % 20.0 - 10.0) < 0.8
+        cos_latitude, sin_latitude = np.cos(latitude), np.sin(latitude)
+        solar_longitude = np.arctan2(points @ east, points @ prime_meridian)
+        solar_cosine = np.cos(solar_longitude)
+        cosine_zenith = (
+            cos_latitude * np.cos(state["declination"]) * solar_cosine
+            + sin_latitude * np.sin(state["declination"])
+        )
+        selected_insolation = (1361.0 / state["radius_au"]**2) * np.maximum(
+            cosine_zenith, 0.0
+        )
+        reference_cosine_zenith = (
+            cos_latitude * np.cos(state["reference_declination"]) * solar_cosine
+            + sin_latitude * np.sin(state["reference_declination"])
+        )
+        reference_insolation = (
+            1361.0 / state["reference_radius_au"]**2
+            * np.maximum(reference_cosine_zenith, 0.0)
+        )
+        heat = state["cmap"](state["norm"](selected_insolation - reference_insolation))[..., :3]
+        daylight = np.clip(cosine_zenith, 0.0, 1.0)
+        cached = (key, points, inside, row0, row1, row_fraction, latitude_grid,
+                  0.62 * heat, (0.78 + 0.22 * np.sqrt(daylight))[..., None])
+        state["_render_cache"] = cached
+    (_, points, inside, row0, row1, row_fraction, latitude_grid,
+     heat, daylight) = cached
+
     cosine, sine = np.cos(rotation_rad), np.sin(rotation_rad)
     prime = cosine * prime_meridian + sine * east
     east_rotated = -sine * prime_meridian + cosine * east
-
-    coords = np.linspace(-1.0, 1.0, size, dtype=float)
-    screen_x, screen_y = np.meshgrid(coords, coords)
-    radius_sq = screen_x**2 + screen_y**2
-    inside = radius_sq <= 1.0
-    depth = np.sqrt(np.maximum(1.0 - radius_sq, 0.0))
-    points = (screen_x[..., None] * right + screen_y[..., None] * up
-              + depth[..., None] * camera)
-    latitude = np.arcsin(np.clip(points @ axis, -1.0, 1.0))
     longitude = np.arctan2(points @ east_rotated, points @ prime)
 
-    cosine_zenith = (
-        np.cos(latitude) * np.cos(state["declination"])
-        * np.cos(longitude + rotation_rad)
-        + np.sin(latitude) * np.sin(state["declination"])
-    )
-    selected_insolation = (1361.0 / state["radius_au"]**2) * np.maximum(
-        cosine_zenith, 0.0
-    )
-    reference_cosine_zenith = (
-        np.cos(latitude) * np.cos(state["reference_declination"])
-        * np.cos(longitude + rotation_rad)
-        + np.sin(latitude) * np.sin(state["reference_declination"])
-    )
-    reference_insolation = (
-        1361.0 / state["reference_radius_au"]**2
-        * np.maximum(reference_cosine_zenith, 0.0)
-    )
-    insolation_change = selected_insolation - reference_insolation
-
-    texture = state["texture"]
-    image_height, image_width = texture.shape[:2]
-    texture_row = np.clip((0.5 - latitude / np.pi) * (image_height - 1),
-                          0, image_height - 1)
     texture_col = (np.mod(longitude / (2 * np.pi) + 0.5, 1.0)
                    * (image_width - 1))
-    row0 = np.floor(texture_row).astype(int)
     col0 = np.floor(texture_col).astype(int)
-    row1 = np.minimum(row0 + 1, image_height - 1)
     col1 = (col0 + 1) % image_width
-    row_fraction = (texture_row - row0)[..., None]
     col_fraction = (texture_col - col0)[..., None]
     top = texture[row0, col0] * (1 - col_fraction) + texture[row0, col1] * col_fraction
     bottom = texture[row1, col0] * (1 - col_fraction) + texture[row1, col1] * col_fraction
     surface = top * (1 - row_fraction) + bottom * row_fraction
 
-    heat = state["cmap"](state["norm"](insolation_change))[..., :3]
-    daylight = np.clip(cosine_zenith, 0.0, 1.0)
-    surface *= (0.78 + 0.22 * np.sqrt(daylight))[..., None]
+    surface *= daylight
     # Keep the difference colors prominent while revealing the Earth texture.
-    rgb = np.clip(0.62 * heat + 0.38 * surface, 0.0, 1.0)
+    rgb = np.clip(heat + 0.38 * surface, 0.0, 1.0)
 
-    latitude_deg = np.rad2deg(latitude)
     longitude_deg = np.rad2deg(longitude)
-    latitude_grid = np.abs((latitude_deg + 10.0) % 20.0 - 10.0) < 0.8
     longitude_grid = np.abs((longitude_deg + 15.0) % 30.0 - 15.0) < 0.9
     rgb[latitude_grid] = 0.78 * rgb[latitude_grid] + 0.22
     rgb[longitude_grid] = 0.84 * rgb[longitude_grid] + 0.16
@@ -900,6 +939,15 @@ def draw_insolation_globe(ax, latitudes_deg, longitudes_deg,
         "camera": camera,
     }
     ax._rotation_state = state
+    ax._drag_start = None
+    ax._camera_angles = (
+        np.rad2deg(np.arctan2(camera[1], camera[0])),
+        np.rad2deg(np.arcsin(np.clip(camera[2], -1.0, 1.0))),
+    )
+    if getattr(ax, "_surface_artist", None) is not None:
+        ax._surface_artist.set_data(render_globe_image(state, rotation_rad))
+        draw_pole_extensions_2d(ax, spin_axis)
+        return
     ax._surface_artist = ax.imshow(
         render_globe_image(state, rotation_rad), extent=(-1.0, 1.0, -1.0, 1.0),
         origin="lower", interpolation="bilinear", zorder=1,
@@ -912,11 +960,6 @@ def draw_insolation_globe(ax, latitudes_deg, longitudes_deg,
     ax.set_axis_off()
     draw_pole_extensions_2d(ax, spin_axis)
     ax.set_title(season, fontsize=11, y=0.945, pad=0, va="bottom")
-    ax._rotation_phase = rotation_rad
-    ax._camera_angles = (
-        np.rad2deg(np.arctan2(camera[1], camera[0])),
-        np.rad2deg(np.arcsin(np.clip(camera[2], -1.0, 1.0))),
-    )
 
 
 def application_version():
@@ -1021,6 +1064,12 @@ class MainWindow:
         self._responsive_after_id = None
         self._responsive_metric_stabilizer = StableLayoutMetrics()
         self._pending_plot_after_id = None
+        self._plot_layout_key = None
+        self._plotted_parameters = None
+        self._plot_backgrounds = {}
+        self._plot_regions = {}
+        self._plot_steps = None
+        self._plot_update_requested = False
         self._slider_update_suppression = 0
         self._space_pressed = False
 
@@ -1171,12 +1220,6 @@ class MainWindow:
             font=self._note_heading_font,
         )
         self._controls_heading.pack(fill="x")
-        self._controls_hint = tk.Label(
-            controls_box, text="Plots update when a slider is released.",
-            anchor="w", justify="left", wraplength=200,
-            bg=PANEL_BG, fg=TEXT_LIGHT, font=self._body_font,
-        )
-        self._controls_hint.pack(fill="x", pady=(2, 0))
         self.rotation_status = tk.Label(
             controls_box, text="Pause/resume Earth rotation with SPACE.",
             anchor="w", justify="left", wraplength=200,
@@ -1208,7 +1251,7 @@ class MainWindow:
         self.visualization_scroll.rowconfigure(0, weight=1)
         self.visualization_scroll.columnconfigure(0, weight=1)
 
-        self.canvas = FigureCanvasTkAgg(
+        self.canvas = DashboardCanvas(
             Figure(
                 figsize=(STACKED_CANVAS_SIZE[0] / 100,
                          STACKED_CANVAS_SIZE[1] / 100),
@@ -1255,6 +1298,7 @@ class MainWindow:
         self.canvas.mpl_connect("motion_notify_event", self._globe_motion)
         self.canvas.mpl_connect("button_release_event", self._globe_release)
         self.canvas.mpl_connect("draw_event", self._cache_globe_backgrounds)
+        self.canvas.mpl_connect("draw_event", self._cache_plot_backgrounds)
         self.canvas.mpl_connect("motion_notify_event", self._plot_hover)
         self.canvas.mpl_connect("figure_leave_event", self._hide_tooltip)
 
@@ -1561,16 +1605,10 @@ class MainWindow:
             except (tk.TclError, ValueError):
                 return
             number.configure(text=fmt.format(current / scale))
-            if not slider._dragging and not self._slider_update_suppression:
+            if not self._slider_update_suppression:
                 self._schedule_plot_update()
         variable.trace_add("write", update_display)
-        def release(_event):
-            if self._slider_update_suppression:
-                return "break"
-            self._cancel_scheduled_plot_update()
-            self.update_plot()
-            return "break"
-        slider.bind("<<ParameterSliderReleased>>", release, add="+")
+        slider.bind("<<ParameterSliderReleased>>", self._on_slider_released, add="+")
         return slider, number
 
     def _visualization_scroll_changed(self, first, last):
@@ -1643,7 +1681,8 @@ class MainWindow:
         if event.widget is not self.root:
             return
         self._canvas_resizing = True
-        self._globe_backgrounds.clear()
+        # Keep valid backgrounds for activation and unchanged geometry.
+        # Drawing is suspended until the layout is stable.
         if self._responsive_after_id is not None:
             try:
                 self.root.after_cancel(self._responsive_after_id)
@@ -1701,8 +1740,10 @@ class MainWindow:
         narrow = uses_stacked_layout(available_width)
         if not initial and narrow == self._single_column_layout:
             # Activation/configure notifications with unchanged usable width
-            # must not resize the figure, rebuild its axes, or trigger a redraw.
+            # must not resize the figure or rebuild its axes.
             self._canvas_resizing = False
+            if not self._plot_backgrounds or not self._globe_backgrounds:
+                self.canvas.draw_idle()
             return
         self._single_column_layout = narrow
         self._layout_sidebar(narrow)
@@ -1750,9 +1791,16 @@ class MainWindow:
         )
         return self._minimum_window_width
 
-    def _schedule_plot_update(self):
-        if self._pending_plot_after_id is None:
-            self._pending_plot_after_id = self.root.after_idle(self._run_scheduled_plot_update)
+    def _schedule_plot_update(self, *, final=False):
+        # Leave time for input and animation between complete preview frames.
+        # A release prioritizes the final value rather than waiting for the timer.
+        if final:
+            self._cancel_scheduled_plot_update()
+        self._plot_update_requested = True
+        if self._pending_plot_after_id is None and self._plot_steps is None:
+            self._pending_plot_after_id = self.root.after(
+                1 if final else 80, self._run_scheduled_plot_update,
+            )
 
     def _update_model_note_wraplength(self, event):
         wraplength = max(1, event.width - 4)
@@ -1762,7 +1810,6 @@ class MainWindow:
     def _update_controls_wraplength(self, event):
         wraplength = max(1, event.width - 4)
         self._controls_heading.configure(wraplength=wraplength)
-        self._controls_hint.configure(wraplength=wraplength)
         self.rotation_status.configure(wraplength=wraplength)
 
     def _cancel_scheduled_plot_update(self):
@@ -1772,10 +1819,28 @@ class MainWindow:
             except tk.TclError:
                 pass
             self._pending_plot_after_id = None
+        if self._plot_steps is not None:
+            self._plot_steps.close()
+            self._plot_steps = None
+        self._plot_update_requested = False
 
     def _run_scheduled_plot_update(self):
         self._pending_plot_after_id = None
-        self.update_plot()
+        if self._canvas_resizing:
+            self._pending_plot_after_id = self.root.after(40, self._run_scheduled_plot_update)
+            return
+        if self._plot_steps is None:
+            self._plot_update_requested = False
+            self._plot_steps = self._update_plot_steps(cooperative=True)
+        try:
+            next(self._plot_steps)
+        except StopIteration:
+            self._plot_steps = None
+            if self._plot_update_requested:
+                self._schedule_plot_update()
+        else:
+            # Return to Tk between panels; never call update() recursively.
+            self._pending_plot_after_id = self.root.after(5, self._run_scheduled_plot_update)
 
     def _toggle_rotation(self):
         if self._rotation_timer.isActive():
@@ -1794,14 +1859,29 @@ class MainWindow:
         self._space_pressed = False
         return "break"
 
+    def _slider_drag_active(self):
+        return any(slider._dragging for slider in (
+            self.e_slider, self.tilt_slider, self.phase_slider,
+            self.reference_e_slider, self.reference_tilt_slider,
+            self.reference_phase_slider,
+        ))
+
+    def _on_slider_released(self, _event):
+        self._last_rotation_time = time.perf_counter()
+        self._schedule_plot_update(final=True)
+
     def _advance_rotation(self):
         now = time.perf_counter()
         elapsed = min(now - self._last_rotation_time, 0.1)
         self._last_rotation_time = now
+        # Suspend only animation work, not the user's SPACE pause setting.
+        # Parameter previews still redraw both globes at the frozen phase.
+        if self._slider_drag_active():
+            return
         self._rotation_phase = (
             self._rotation_phase + np.deg2rad(12.0 * elapsed)
         ) % (2 * np.pi)
-        if self._canvas_resizing:
+        if self._canvas_resizing or not self.globe_axes:
             return
         for ax in self.globe_axes:
             state = ax._rotation_state
@@ -1818,30 +1898,33 @@ class MainWindow:
             self.update_plot()
 
     def _cache_globe_backgrounds(self, _event):
-        if self._canvas_resizing:
-            self._globe_backgrounds.clear()
-            return
-        # Titles are static and already included in the rendered background.
+        # DashboardCanvas excluded the globe images from this full draw.
+        # Capture clean backgrounds and complete the buffer before Tk displays it.
         self._globe_backgrounds = {
             ax: self.canvas.copy_from_bbox(ax.bbox) for ax in self.globe_axes
         }
-        if not self._rotation_timer.isActive():
-            self._blit_globes()
+        self._draw_globes(self.globe_axes)
 
-    def _blit_globes(self):
-        if self._canvas_resizing:
-            return
-        for ax in self.globe_axes:
+    def _draw_globes(self, axes):
+        for ax in axes:
             background = self._globe_backgrounds.get(ax)
             if background is None:
                 continue
             self.canvas.restore_region(background)
+            ax._surface_artist.set_visible(True)
             ax.draw_artist(ax._surface_artist)
             if ax._earth_outline is not None:
                 ax.draw_artist(ax._earth_outline)
             for artist in ax._pole_axis_artists:
                 ax.draw_artist(artist)
-        self.canvas.blit()
+
+    def _blit_globes(self):
+        if self._canvas_resizing or not self._globe_backgrounds:
+            return
+        axes = [ax for ax in self.globe_axes if ax in self._globe_backgrounds]
+        if axes:
+            self._draw_globes(axes)
+            self.canvas.blit(Bbox.union([ax.bbox for ax in axes]))
 
     def _globe_press(self, event):
         if event.inaxes not in self.globe_axes or event.button != 1:
@@ -1960,14 +2043,10 @@ class MainWindow:
         return "break"
 
     def _close(self):
+        self._cancel_scheduled_plot_update()
         self._rotation_timer.stop()
         self._calendar_timer.stop()
         self.root.destroy()
-
-    @staticmethod
-    def _slider_value_changed(slider):
-        if not slider._dragging:
-            slider.event_generate("<KeyRelease>")
 
     def reset_reference_to_today(self):
         self._slider_update_suppression += 1
@@ -2065,8 +2144,11 @@ class MainWindow:
         return panels, titles
 
     def update_plot(self, *_, request_draw=True):
-        self._hide_tooltip()
-        self._orbit_hover = None
+        self._cancel_scheduled_plot_update()
+        for _ in self._update_plot_steps(request_draw=request_draw):
+            pass
+
+    def _update_plot_steps(self, *, request_draw=True, cooperative=False):
         current_date = date.today()
         self._calendar_date = current_date
         e = self.e_slider.value() / 10000
@@ -2075,32 +2157,64 @@ class MainWindow:
         reference_e = self.reference_e_slider.value() / 10000
         reference_tilt = self.reference_tilt_slider.value() / 100
         reference_phase = self.reference_phase_slider.value()
-        result = simulate(e, tilt, phase, samples=360)
         fig = self.canvas.figure
-        self._globe_backgrounds = {}
-        fig.clear()
-        fig.set_layout_engine("none")
-        globe_cell, orbit_cell, comparison_cell, annual_cell = (
-            self._create_plot_grid(fig, self._single_column_layout)
-        )
-        fig.set_facecolor(SIDEBAR_BG)
-        self.panel_separators, self.panel_titles = self._add_dashboard_panels(
-            fig, (globe_cell, orbit_cell, comparison_cell, annual_cell),
-            full_width=self._single_column_layout,
-        )
+        layout_key = (self._single_column_layout, *fig.bbox.size, fig.dpi)
+        parameters = (e, tilt, phase, reference_e, reference_tilt,
+                      reference_phase, current_date)
+        rebuild = layout_key != self._plot_layout_key
+        if not rebuild and parameters == self._plotted_parameters:
+            return
+        # A partially completed preview must not be mistaken for a finished one.
+        self._plotted_parameters = None
+        partial = (request_draw and not rebuild and self._plot_backgrounds
+                   and self._globe_backgrounds and not self._canvas_resizing)
+        self._hide_tooltip()
+        self._orbit_hover = None
+        result = simulate(e, tilt, phase, samples=360)
+        if rebuild:
+            self._globe_backgrounds.clear()
+            self._plot_backgrounds.clear()
+            fig.clear()
+            fig.set_layout_engine("none")
+            globe_cell, orbit_cell, comparison_cell, annual_cell = (
+                self._create_plot_grid(fig, self._single_column_layout)
+            )
+            fig.set_facecolor(SIDEBAR_BG)
+            self.panel_separators, self.panel_titles = self._add_dashboard_panels(
+                fig, (globe_cell, orbit_cell, comparison_cell, annual_cell),
+                full_width=self._single_column_layout,
+            )
 
-        # Give the projected orbit the entire panel below the title.
-        orbit_grid = orbit_cell.subgridspec(
-            2, 1, height_ratios=(0.13, 0.87),
-            hspace=0,
-        )
-        ax = fig.add_subplot(orbit_grid[1, 0])
+            # Give the projected orbit the entire panel below the title.
+            orbit_grid = orbit_cell.subgridspec(
+                2, 1, height_ratios=(0.13, 0.87),
+                hspace=0,
+            )
+            ax = self._orbit_axis = fig.add_subplot(orbit_grid[1, 0])
+            self._plot_regions = {
+                "orbit": orbit_cell, "annual": annual_cell, "table": comparison_cell,
+            }
+            self._orbit_lines = {}
+            self._orbit_markers = {}
+            self._orbit_labels = []
+            self._orbit_bodies = []
+        else:
+            ax = self._orbit_axis
 
-        def plot_orbit(x, y, **kwargs):
-            return ax.plot(*project_orbit(x, y), **kwargs)
+        def plot_orbit(key, x, y, **kwargs):
+            if key not in self._orbit_lines:
+                self._orbit_lines[key], = ax.plot(*project_orbit(x, y), **kwargs)
+            else:
+                self._orbit_lines[key].set_data(*project_orbit(x, y))
 
-        def scatter_orbit(x, y, **kwargs):
-            return ax.scatter(*project_orbit(x, y), **kwargs)
+        def scatter_orbit(key, x, y, **kwargs):
+            if key not in self._orbit_markers:
+                self._orbit_markers[key] = ax.scatter(*project_orbit(x, y), **kwargs)
+            else:
+                marker = self._orbit_markers[key]
+                marker.set_offsets(np.column_stack(project_orbit(x, y)))
+                marker.set_sizes([kwargs["s"]])
+                marker.set_edgecolors(kwargs["edgecolors"])
 
         anomaly = np.linspace(0, 2 * np.pi, 600)
         ox, oy = orbit_xy(e, anomaly)
@@ -2117,14 +2231,15 @@ class MainWindow:
             reference_earth_x[0], reference_earth_y[0], 0.0,
         )
         # Opaque globe sprites cover the paths at their true positions.
-        plot_orbit(ox, oy, color=COMPARISON_COLOR, linewidth=2)
+        plot_orbit("comparison", ox, oy, color=COMPARISON_COLOR, linewidth=2)
         ref_x, ref_y = orbit_xy(reference_e, anomaly)
         reference_dash_pattern = (0, (3.7, 3.7))
-        plot_orbit(ref_x, ref_y, color=REFERENCE_COLOR,
+        plot_orbit("reference", ref_x, ref_y, color=REFERENCE_COLOR,
                    linewidth=1.8, linestyle=reference_dash_pattern)
 
         pixels_to_points = 72 / fig.dpi
-        add_orbit_body(ax, (0, 0), self._orbit_sun_image, 108, 8)
+        if rebuild:
+            add_orbit_body(ax, (0, 0), self._orbit_sun_image, 108, 8)
         colors = ["#4c78a8", "#59a14f", "#e15759", "#b07aa1"]
         season_offsets = np.array([0, 90, 180, 270])
         season_angles = np.deg2rad(phase + season_offsets)
@@ -2161,10 +2276,10 @@ class MainWindow:
         reference_season_x, reference_season_y = orbit_xy(
             reference_e, reference_season_angles,
         )
-        for comparison_event, marker_x, marker_y, marker_shape in zip(
+        for index, (comparison_event, marker_x, marker_y, marker_shape) in enumerate(zip(
             season_points, reference_season_x, reference_season_y,
             season_marker_shapes,
-        ):
+        )):
             comparison_x, comparison_y = comparison_event[:2]
             markers_coincide = np.array_equal(
                 np.array([marker_x, marker_y, 0.018]),
@@ -2180,7 +2295,7 @@ class MainWindow:
                 )
             )
             scatter_orbit(
-                [marker_x], [marker_y], marker=marker_shape,
+                ("reference", index), [marker_x], [marker_y], marker=marker_shape,
                 s=reference_marker_size, facecolors=REFERENCE_COLOR,
                 edgecolors=reference_edge, linewidths=0.8,
                 zorder=20,
@@ -2215,7 +2330,7 @@ class MainWindow:
                 )
             )
             scatter_orbit(
-                marker_x, marker_y, marker=shape,
+                ("reference", shape), marker_x, marker_y, marker=shape,
                 s=reference_marker_size, facecolors=REFERENCE_COLOR,
                 edgecolors=reference_edge, linewidths=0.8,
                 zorder=20,
@@ -2225,21 +2340,21 @@ class MainWindow:
         # Earth-marker draw order. Their calibrated sizes are reapplied on each
         # plot redraw.
         scatter_orbit(
-            perihelion_x, perihelion_y, marker="s",
+            ("comparison", "s"), perihelion_x, perihelion_y, marker="s",
             s=event_marker_size("s", earth_size),
             facecolors=COMPARISON_COLOR, edgecolors="white", linewidths=0.7,
             zorder=21,
         )
         scatter_orbit(
-            aphelion_x, aphelion_y, marker="D",
+            ("comparison", "D"), aphelion_x, aphelion_y, marker="D",
             s=event_marker_size("D", earth_size),
             facecolors=COMPARISON_COLOR, edgecolors="white", linewidths=0.7,
             zorder=21,
         )
-        for season in season_points:
+        for index, season in enumerate(season_points):
             sx, sy, angle, color, name, marker_shape = season
             scatter_orbit(
-                [sx], [sy],
+                ("comparison", index), [sx], [sy],
                 s=event_marker_size(marker_shape, earth_size),
                 marker=marker_shape,
                 facecolors=COMPARISON_COLOR, edgecolors="white",
@@ -2248,18 +2363,19 @@ class MainWindow:
 
         # Keep equal scales in projected coordinates: the apparent ellipse
         # comes only from the orthographic view, not arbitrary stretching.
-        ax.set_aspect("equal", adjustable="box")
-        if self._single_column_layout:
-            # Use the stacked panel width a bit more aggressively without
-            # crowding the outer labels or the legend.
-            ax.set_xlim(-1.24, 1.24)
-            ax.set_ylim(-0.33, 0.33)
-            # Anchor the aspect-constrained plot above the panel center;
-            # the legend remains fixed in figure coordinates.
-            ax.set_anchor((0.5, 0.8))
-        else:
-            ax.set_xlim(-1.35, 1.35)
-            ax.set_ylim(-0.35, 0.35)
+        if rebuild:
+            ax.set_aspect("equal", adjustable="box")
+            if self._single_column_layout:
+                # Use the stacked panel width a bit more aggressively without
+                # crowding the outer labels or the legend.
+                ax.set_xlim(-1.24, 1.24)
+                ax.set_ylim(-0.33, 0.33)
+                # Anchor the aspect-constrained plot above the panel center;
+                # the legend remains fixed in figure coordinates.
+                ax.set_anchor((0.5, 0.8))
+            else:
+                ax.set_xlim(-1.35, 1.35)
+                ax.set_ylim(-0.35, 0.35)
         orbit_events = [
             (project_orbit(*season[:2]), month)
             for season, month in zip(season_points, ("Dec", "Mar", "Jun", "Sep"))
@@ -2274,31 +2390,34 @@ class MainWindow:
                                    arrow_center_angle + 0.15, 20)
         arrow_x, arrow_y = project_orbit(0.8673 * np.cos(arrow_angles),
                                          0.8673 * np.sin(arrow_angles))
-        ax.plot(arrow_x, arrow_y, color=TEXT_PRIMARY, linewidth=1.1, zorder=30)
-        ax.annotate("", xy=(arrow_x[-1], arrow_y[-1]),
-                    xytext=(arrow_x[-5], arrow_y[-5]),
-                    arrowprops={"arrowstyle": "->", "color": TEXT_PRIMARY,
-                                "linewidth": 1.1, "shrinkA": 0, "shrinkB": 0,
-                                "mutation_scale": 9 * pixels_to_points},
-                    zorder=30)
-        ax.set_axis_off()
-        legend_handles = [
-            Line2D([], [], color=REFERENCE_COLOR, linewidth=1.8,
-                   linestyle=reference_dash_pattern),
-            Line2D([], [], color=COMPARISON_COLOR, linewidth=2, linestyle="-"),
-        ]
-        panel_bounds = orbit_cell.get_position(fig)
-        orbit_legend = ax.legend(
-            handles=legend_handles, labels=["Reference (A)", "Comparison (B)"],
-            loc="lower right",
-            bbox_to_anchor=(panel_bounds.x1 - 12 / fig.bbox.width,
-                            panel_bounds.y0 + 8 / fig.bbox.height),
-            bbox_transform=fig.transFigure, borderaxespad=0,
-            labelcolor=[REFERENCE_COLOR, COMPARISON_COLOR],
-            fontsize=11, frameon=False, handlelength=2.2,
-            labelspacing=0.35,
-        )
-        orbit_legend.set_zorder(40)
+        if rebuild:
+            ax.plot(arrow_x, arrow_y, color=TEXT_PRIMARY, linewidth=1.1, zorder=30)
+            ax.annotate("", xy=(arrow_x[-1], arrow_y[-1]),
+                        xytext=(arrow_x[-5], arrow_y[-5]),
+                        arrowprops={"arrowstyle": "->", "color": TEXT_PRIMARY,
+                                    "linewidth": 1.1, "shrinkA": 0, "shrinkB": 0,
+                                    "mutation_scale": 9 * pixels_to_points},
+                        zorder=30)
+            ax.set_axis_off()
+            legend_handles = [
+                Line2D([], [], color=REFERENCE_COLOR, linewidth=1.8,
+                       linestyle=reference_dash_pattern),
+                Line2D([], [], color=COMPARISON_COLOR, linewidth=2, linestyle="-"),
+            ]
+            panel_bounds = orbit_cell.get_position(fig)
+            orbit_legend = ax.legend(
+                handles=legend_handles, labels=["Reference (A)", "Comparison (B)"],
+                loc="lower right",
+                bbox_to_anchor=(panel_bounds.x1 - 12 / fig.bbox.width,
+                                panel_bounds.y0 + 8 / fig.bbox.height),
+                bbox_transform=fig.transFigure, borderaxespad=0,
+                labelcolor=[REFERENCE_COLOR, COMPARISON_COLOR],
+                fontsize=11, frameon=False, handlelength=2.2,
+                labelspacing=0.35,
+            )
+            orbit_legend.set_zorder(40)
+        else:
+            orbit_legend = ax.get_legend()
         # Both full orbital paths, the arrow and all body/event markers are
         # obstacles. Expand marker centers to their visible pixel footprint.
         ax.apply_aspect()
@@ -2309,16 +2428,21 @@ class MainWindow:
         # If their centers are visually indistinguishable, display both colors
         # at the shared position rather than enlarging either Earth.
         body_diameter = 34
+        for artist in self._orbit_bodies:
+            artist.remove()
+        self._orbit_bodies = []
         if np.linalg.norm(earth_pixels[0] - earth_pixels[1]) < 1:
             combined = self._orbit_earth_images[0].copy()
             middle = combined.shape[1] // 2
             combined[:, middle:] = self._orbit_earth_images[1][:, middle:]
-            add_orbit_body(ax, earth_positions[0], combined, body_diameter, 25)
+            self._orbit_bodies.append(
+                add_orbit_body(ax, earth_positions[0], combined, body_diameter, 25)
+            )
         else:
             for xy, image, zorder in zip(
                 earth_positions, self._orbit_earth_images, (24, 25),
             ):
-                add_orbit_body(ax, xy, image, body_diameter, zorder)
+                self._orbit_bodies.append(add_orbit_body(ax, xy, image, body_diameter, zorder))
 
         marker_x = np.concatenate((reference_season_x, reference_perihelion_x,
                                    reference_aphelion_x, perihelion_x, aphelion_x,
@@ -2343,7 +2467,11 @@ class MainWindow:
                                     np.column_stack(project_orbit(ref_x, ref_y)),
                                     np.column_stack((arrow_x, arrow_y)), marker_obstacles,
                                     ax.transData.inverted().transform(body_obstacles)))
+        for artist in self._orbit_labels:
+            artist.remove()
+        before = len(ax.texts)
         event_labels = place_orbit_labels(ax, orbit_events, obstacles, orbit_legend)
+        self._orbit_labels = list(ax.texts[before:])
         reference_events = [
             (project_orbit(x, y), name)
             for x, y, name in zip(reference_season_x, reference_season_y,
@@ -2360,20 +2488,30 @@ class MainWindow:
              for xy, name in events],
             list(zip(event_labels, orbit_events)),
         )
+        if not rebuild:
+            # Refresh references before yielding; a full redraw may occur meanwhile.
+            self._prepare_orbit_artists()
+        if partial:
+            if cooperative:
+                yield
+            self._blit_plot("orbit")
+            if cooperative:
+                yield
         # Reserve a separate header and a right-hand scale column. The
         # globe axes can now use nearly the full panel height.
-        globe_panel = globe_cell.get_position(fig)
-        panel_width_px = globe_panel.width * fig.bbox.width
-        panel_height_px = globe_panel.height * fig.bbox.height
-        scale_width_px = 132
-        globe_grid = globe_cell.subgridspec(
-            3, 3,
-            height_ratios=(60, panel_height_px - 72, 12),
-            width_ratios=((panel_width_px - scale_width_px) / 2,
-                          (panel_width_px - scale_width_px) / 2,
-                          scale_width_px),
-            wspace=0, hspace=0,
-        )
+        if rebuild:
+            globe_panel = globe_cell.get_position(fig)
+            panel_width_px = globe_panel.width * fig.bbox.width
+            panel_height_px = globe_panel.height * fig.bbox.height
+            scale_width_px = 132
+            globe_grid = globe_cell.subgridspec(
+                3, 3,
+                height_ratios=(60, panel_height_px - 72, 12),
+                width_ratios=((panel_width_px - scale_width_px) / 2,
+                              (panel_width_px - scale_width_px) / 2,
+                              scale_width_px),
+                wspace=0, hspace=0,
+            )
         globe_latitudes = np.linspace(-90, 90, 73)
         globe_longitudes = np.linspace(-180, 180, 145)
         globe_cmap = colormaps["RdBu_r"]
@@ -2401,7 +2539,8 @@ class MainWindow:
                 1 + reference_e * np.cos(reference_solstice_nu)
             )
             solstice_distances[season] = (radius_au, reference_radius_au)
-            globe_ax = fig.add_subplot(globe_grid[1, index])
+            globe_ax = (fig.add_subplot(globe_grid[1, index]) if rebuild
+                        else self.globe_axes[index])
             draw_insolation_globe(
                 globe_ax, globe_latitudes, globe_longitudes,
                 season, np.rad2deg(declination), tilt, radius_au,
@@ -2409,22 +2548,26 @@ class MainWindow:
                 spin_axis, self.earth_texture,
                 globe_cmap, globe_norm, self._rotation_phase,
             )
-            if self._single_column_layout:
+            if rebuild and self._single_column_layout:
                 # Expand both view ranges by 20% about their existing centers.
                 # This reduces the globe diameter without moving its title.
                 globe_ax.set(xlim=(-1.296, 1.296), ylim=(-1.336, 1.736))
-            else:
+            elif rebuild:
                 # Move both globes toward the center of their shared area.
                 # Preserve the axes size, title alignment and colorbar slot.
                 position = globe_ax.get_position(original=True)
                 shift = position.width * 0.15 * (1 if index == 0 else -1)
                 globe_ax.set_position(position.translated(shift, 0))
             globe_axes.append(globe_ax)
+            if partial:
+                if globe_ax in self._globe_backgrounds:
+                    self._draw_globes([globe_ax])
+                    self.canvas.blit(globe_ax.bbox)
+                if cooperative:
+                    yield
 
         self.globe_axes = globe_axes
 
-        comparison_ax = fig.add_subplot(comparison_cell)
-        comparison_ax.set_axis_off()
         angular_difference = (phase - reference_phase + 180) % 360 - 180
         comparison_rows = [
             ("Eccentricity (e)", f"{reference_e:.4f}",
@@ -2449,110 +2592,130 @@ class MainWindow:
                 f"{solstice_distances['December Solstice'][0] - solstice_distances['December Solstice'][1]:+.3f} AU",
             ),
         ]
-        self.comparison_table = comparison_ax.table(
-            cellText=[list(row) for row in comparison_rows],
-            colLabels=(
-                ["Quantity", "Reference (A)", "Comparison (B)", "Difference (B − A)"]
-            ),
-            colWidths=[0.39, 0.18, 0.20, 0.23],
-            cellLoc="center",
-            bbox=[0.01, 0.07, 0.98, 0.81],
-        )
-        self.comparison_table.auto_set_font_size(False)
-        self.comparison_table.set_fontsize(10)
-        data_row_height = max(
-            cell.get_height()
-            for (row, _column), cell in self.comparison_table.get_celld().items()
-            if row > 0
-        )
-        for (row, column), cell in self.comparison_table.get_celld().items():
-            if row > 0:
-                cell.set_height(data_row_height)
-            cell.set_linewidth(0.25)
-            cell.set_edgecolor(PANEL_BORDER)
-            cell.set_facecolor(PANEL_BG)
-            cell.set_text_props(color=TEXT_PRIMARY)
-            if row == 0:
-                cell.set_text_props(weight="bold")
-                cell.set_facecolor(PANEL_HEADER_BG)
-                if column == 1:
-                    cell.set_text_props(color=REFERENCE_COLOR)
-                elif column == 2:
-                    cell.set_text_props(color=COMPARISON_COLOR)
-            elif row % 2 == 0:
-                cell.set_facecolor(PANEL_ALT_BG)
-            if column == 0:
-                cell.set_text_props(ha="left")
+        if rebuild:
+            comparison_ax = fig.add_subplot(comparison_cell)
+            comparison_ax.set_axis_off()
+            self.comparison_table = comparison_ax.table(
+                cellText=[list(row) for row in comparison_rows],
+                colLabels=(
+                    ["Quantity", "Reference (A)", "Comparison (B)", "Difference (B − A)"]
+                ),
+                colWidths=[0.39, 0.18, 0.20, 0.23],
+                cellLoc="center",
+                bbox=[0.01, 0.07, 0.98, 0.81],
+            )
+            self.comparison_table.auto_set_font_size(False)
+            self.comparison_table.set_fontsize(10)
+            data_row_height = max(
+                cell.get_height()
+                for (row, _column), cell in self.comparison_table.get_celld().items()
+                if row > 0
+            )
+            for (row, column), cell in self.comparison_table.get_celld().items():
+                if row > 0:
+                    cell.set_height(data_row_height)
+                cell.set_linewidth(0.25)
+                cell.set_edgecolor(PANEL_BORDER)
+                cell.set_facecolor(PANEL_BG)
+                cell.set_text_props(color=TEXT_PRIMARY)
+                if row == 0:
+                    cell.set_text_props(weight="bold")
+                    cell.set_facecolor(PANEL_HEADER_BG)
+                    if column == 1:
+                        cell.set_text_props(color=REFERENCE_COLOR)
+                    elif column == 2:
+                        cell.set_text_props(color=COMPARISON_COLOR)
+                elif row % 2 == 0:
+                    cell.set_facecolor(PANEL_ALT_BG)
+                if column == 0:
+                    cell.set_text_props(ha="left")
 
-        colorbar_map = ScalarMappable(norm=globe_norm, cmap=globe_cmap)
-        colorbar_map.set_array([])
-        scale_cell = globe_grid[1, 2].get_position(fig)
-        # Fixed-pixel insets leave space for the five tick labels and the
-        # quantity/unit caption without reducing the globe axes' height.
-        scale_x = scale_cell.x0 + 26 / fig.bbox.width
-        globe_cell_width_px = globe_grid[1, 0].get_position(fig).width * fig.bbox.width
-        scale_height_px = min(scale_cell.height * fig.bbox.height - 34,
-                              globe_cell_width_px * 0.88)
-        scale_height = scale_height_px / fig.bbox.height
-        # Shift the color scale slightly downward so the ΔTOA caption has
-        # a more comfortable gap below the panel header.
-        scale_y = scale_cell.y0 + (scale_cell.height - scale_height) / 2 - 8 / fig.bbox.height
-        globe_colorbar_ax = fig.add_axes((
-            scale_x, scale_y, 16 / fig.bbox.width, scale_height,
-        ))
-        globe_colorbar = fig.colorbar(
-            colorbar_map, cax=globe_colorbar_ax, orientation="vertical",
-            ticks=[-250, -125, 0, 125, 250],
-        )
-        globe_colorbar.ax.tick_params(labelsize=11, length=3, pad=5)
-        globe_colorbar.ax.set_title("ΔTOA\n[W/m²]", fontsize=10, pad=10)
-        annual = fig.add_subplot(annual_cell)
-        annual_panel = annual_cell.get_position(fig)
-        panel_x, panel_y, panel_width, panel_height = annual_panel.bounds
-        # Keep tick labels and axis titles inside the fixed Q4 boundaries.
-        bottom_inset = 12 / (panel_height * fig.bbox.height)
-        annual_bottom = 0.15 + bottom_inset
-        top_inset = 10 / (panel_height * fig.bbox.height)
-        annual_height = 0.73 - bottom_inset - top_inset
-        if self._single_column_layout:
-            # Reserve only the space needed for the axis label and end ticks.
-            annual_left = 96 / fig.bbox.width
-            annual_right = 32 / fig.bbox.width
         else:
-            # Match the compact layout's tighter use of horizontal space
-            # while keeping all axis labels safely inside the panel frame.
-            annual_left = 84 / fig.bbox.width
-            annual_right = 22 / fig.bbox.width
-        annual.set_position((
-            panel_x + annual_left,
-            panel_y + panel_height * annual_bottom,
-            panel_width - annual_left - annual_right,
-            panel_height * annual_height,
-        ))
-        comparison_line, = annual.plot(result["latitude_deg"], result["annual_mean"], color=COMPARISON_COLOR, lw=2,
-                    label="Comparison (B)")
+            for row, values in enumerate(comparison_rows, start=1):
+                for column, value in enumerate(values):
+                    self.comparison_table[row, column].get_text().set_text(value)
+
+        if partial:
+            self._blit_plot("table")
+            if cooperative:
+                yield
+        if rebuild:
+            colorbar_map = ScalarMappable(norm=globe_norm, cmap=globe_cmap)
+            colorbar_map.set_array([])
+            scale_cell = globe_grid[1, 2].get_position(fig)
+            # Fixed-pixel insets leave space for the five tick labels and the
+            # quantity/unit caption without reducing the globe axes' height.
+            scale_x = scale_cell.x0 + 26 / fig.bbox.width
+            globe_cell_width_px = globe_grid[1, 0].get_position(fig).width * fig.bbox.width
+            scale_height_px = min(scale_cell.height * fig.bbox.height - 34,
+                                  globe_cell_width_px * 0.88)
+            scale_height = scale_height_px / fig.bbox.height
+            # Shift the color scale slightly downward so the ΔTOA caption has
+            # a more comfortable gap below the panel header.
+            scale_y = scale_cell.y0 + (scale_cell.height - scale_height) / 2 - 8 / fig.bbox.height
+            globe_colorbar_ax = fig.add_axes((
+                scale_x, scale_y, 16 / fig.bbox.width, scale_height,
+            ))
+            globe_colorbar = fig.colorbar(
+                colorbar_map, cax=globe_colorbar_ax, orientation="vertical",
+                ticks=[-250, -125, 0, 125, 250],
+            )
+            globe_colorbar.ax.tick_params(labelsize=11, length=3, pad=5)
+            globe_colorbar.ax.set_title("ΔTOA\n[W/m²]", fontsize=10, pad=10)
+            annual = self._annual_axis = fig.add_subplot(annual_cell)
+            annual_panel = annual_cell.get_position(fig)
+            panel_x, panel_y, panel_width, panel_height = annual_panel.bounds
+            # Keep tick labels and axis titles inside the fixed Q4 boundaries.
+            bottom_inset = 12 / (panel_height * fig.bbox.height)
+            annual_bottom = 0.15 + bottom_inset
+            top_inset = 10 / (panel_height * fig.bbox.height)
+            annual_height = 0.73 - bottom_inset - top_inset
+            if self._single_column_layout:
+                # Reserve only the space needed for the axis label and end ticks.
+                annual_left = 96 / fig.bbox.width
+                annual_right = 32 / fig.bbox.width
+            else:
+                # Match the compact layout's tighter use of horizontal space
+                # while keeping all axis labels safely inside the panel frame.
+                annual_left = 84 / fig.bbox.width
+                annual_right = 22 / fig.bbox.width
+            annual.set_position((
+                panel_x + annual_left,
+                panel_y + panel_height * annual_bottom,
+                panel_width - annual_left - annual_right,
+                panel_height * annual_height,
+            ))
+        annual = self._annual_axis
         reference = simulate(reference_e, reference_tilt,
                              reference_phase, samples=360,
                              latitudes=result["latitude_deg"])
-        reference_line, = annual.plot(reference["latitude_deg"], reference["annual_mean"], color=REFERENCE_COLOR,
-                    lw=1.5, ls=(0, (6, 6)), label="Reference (A)")
-        annual.set(
-            xlabel="Latitude", ylabel="Insolation [W/m²]",
-        )
-        annual.xaxis.label.set_fontsize(13.5)
-        annual.yaxis.label.set_fontsize(13.5)
-        for globe_ax in globe_axes:
-            globe_title = globe_ax.title
-            globe_title.set_fontproperties(
-                annual.yaxis.label.get_fontproperties()
+        if rebuild:
+            comparison_line, = annual.plot(result["latitude_deg"], result["annual_mean"], color=COMPARISON_COLOR, lw=2,
+                        label="Comparison (B)")
+            reference_line, = annual.plot(reference["latitude_deg"], reference["annual_mean"], color=REFERENCE_COLOR,
+                        lw=1.5, ls=(0, (6, 6)), label="Reference (A)")
+            self._annual_lines = comparison_line, reference_line
+            annual.set(
+                xlabel="Latitude", ylabel="Insolation [W/m²]",
             )
-            globe_title.set_color(annual.yaxis.label.get_color())
-        annual.tick_params(axis="both", labelsize=12)
-        annual.set_xlim(-90, 90)
-        annual.set_xticks(np.arange(-90, 91, 30),
-                          [f"{v}°".replace("-", "−") for v in range(-90, 91, 30)])
-        annual.set_ylim(150, 450)
-        annual.set_yticks(np.arange(150, 451, 50))
+            annual.xaxis.label.set_fontsize(13.5)
+            annual.yaxis.label.set_fontsize(13.5)
+            for globe_ax in globe_axes:
+                globe_title = globe_ax.title
+                globe_title.set_fontproperties(
+                    annual.yaxis.label.get_fontproperties()
+                )
+                globe_title.set_color(annual.yaxis.label.get_color())
+            annual.tick_params(axis="both", labelsize=12)
+            annual.set_xlim(-90, 90)
+            annual.set_xticks(np.arange(-90, 91, 30),
+                              [f"{v}°".replace("-", "−") for v in range(-90, 91, 30)])
+            annual.set_ylim(150, 450)
+            annual.set_yticks(np.arange(150, 451, 50))
+        else:
+            comparison_line, reference_line = self._annual_lines
+            comparison_line.set_data(result["latitude_deg"], result["annual_mean"])
+            reference_line.set_data(reference["latitude_deg"], reference["annual_mean"])
         comparison_x = np.asarray(result["latitude_deg"])
         comparison_y = np.asarray(result["annual_mean"])
         x_min, x_max = annual.get_xlim()
@@ -2576,28 +2739,105 @@ class MainWindow:
         overlap_clip = Polygon(
             overlap_vertices, closed=True, transform=annual.transAxes,
         )
-        overlap_line, = annual.plot(
-            reference["latitude_deg"], reference["annual_mean"],
-            color=REFERENCE_COLOR, lw=2, ls=(0, (4.5, 4.5)),
-            label="_nolegend_", zorder=4,
-        )
+        if rebuild:
+            overlap_line, = annual.plot(
+                reference["latitude_deg"], reference["annual_mean"],
+                color=REFERENCE_COLOR, lw=2, ls=(0, (4.5, 4.5)),
+                label="_nolegend_", zorder=4,
+            )
+            self._annual_overlap_line = overlap_line
+        else:
+            overlap_line = self._annual_overlap_line
+            overlap_line.set_data(reference["latitude_deg"], reference["annual_mean"])
         overlap_line.set_clip_path(overlap_clip)
-        annual.grid(
-            color=SLIDER_TRACK, alpha=0.25,
-            linestyle="-", linewidth=0.8,
-        )
-        annual.legend(
-            handles=[reference_line, comparison_line],
-            loc="upper right", labelcolor=[REFERENCE_COLOR, COMPARISON_COLOR],
-            fontsize=11, handlelength=2.2, frameon=False,
-        )
-        self.summary.configure(text=(
-            "This simplified model calculates top-of-atmosphere (TOA) insolation only. "
-            "It does not simulate atmospheric effects, clouds, continents, or "
-            "ice-sheet feedbacks."
-        ))
-        if request_draw and not self._canvas_resizing:
-            self.canvas.draw_idle()
+        if rebuild:
+            annual.grid(
+                color=SLIDER_TRACK, alpha=0.25,
+                linestyle="-", linewidth=0.8,
+            )
+            annual.legend(
+                handles=[reference_line, comparison_line],
+                loc="upper right", labelcolor=[REFERENCE_COLOR, COMPARISON_COLOR],
+                fontsize=11, handlelength=2.2, frameon=False,
+            )
+            self.summary.configure(text=(
+                "This simplified model calculates top-of-atmosphere (TOA) insolation only. "
+                "It does not simulate atmospheric effects, clouds, continents, or "
+                "ice-sheet feedbacks."
+            ))
+        self._plot_layout_key = layout_key
+        self._plotted_parameters = parameters
+        # Keep static panel surfaces, axes, ticks and color scale in the
+        # renderer. Only the changing artists are painted on slider updates.
+        if rebuild:
+            self._prepare_plot_artists()
+        if request_draw:
+            if partial and self._plot_backgrounds and self._globe_backgrounds:
+                self._blit_plot("annual")
+            else:
+                self.canvas.draw_idle()
+
+    def _prepare_orbit_artists(self):
+        orbit = self._orbit_axis
+        # Preserve the original insertion order for artists with equal zorder.
+        artists = [*orbit.lines, *orbit.collections, *orbit.artists,
+                   *orbit.texts, orbit.get_legend()]
+        artists = [artist for artist in orbit.get_children() if artist in artists]
+        self._plot_artists["orbit"] = (orbit, artists)
+        for artist in artists:
+            artist.set_animated(True)
+
+    def _prepare_plot_artists(self):
+        annual = self._annual_axis
+        self._plot_artists = {
+            "annual": (annual, [*self._annual_lines, self._annual_overlap_line,
+                                annual.get_legend()]),
+            "table": (self.comparison_table.axes, [
+                cell.get_text()
+                for (row, column), cell in self.comparison_table.get_celld().items()
+                if row > 0 and column > 0
+            ]),
+        }
+        self.comparison_table.set_animated(True)
+        for _, artists in self._plot_artists.values():
+            for artist in artists:
+                artist.set_animated(True)
+        self._prepare_orbit_artists()
+
+    def _draw_plot_artists(self, key):
+        axis, artists = self._plot_artists[key]
+        for artist in sorted(artists, key=lambda a: a.get_zorder()):
+            axis.draw_artist(artist)
+
+    def _cache_plot_backgrounds(self, _event):
+        self._plot_backgrounds.clear()
+        if not self._plot_regions:
+            return
+        fig = self.canvas.figure
+        for key, cell in self._plot_regions.items():
+            # Include labels/legend outside the aspect-constrained orbit axes.
+            bounds = fig.transFigure.transform_bbox(cell.get_position(fig))
+            if key == "table":
+                # Table geometry, headings and labels never change between
+                # layout rebuilds. Cache them without the changing values.
+                axis, values = self._plot_artists[key]
+                for text in values:
+                    text.set_visible(False)
+                try:
+                    axis.draw_artist(self.comparison_table)
+                finally:
+                    for text in values:
+                        text.set_visible(True)
+            self._plot_backgrounds[key] = (bounds, self.canvas.copy_from_bbox(bounds))
+            self._draw_plot_artists(key)
+        # FigureCanvasTkAgg.draw transfers this completed buffer to Tk.
+
+    def _blit_plot(self, key):
+        if key in self._plot_backgrounds:
+            bounds, background = self._plot_backgrounds[key]
+            self.canvas.restore_region(background)
+            self._draw_plot_artists(key)
+            self.canvas.blit(bounds)
 
 
 def main():

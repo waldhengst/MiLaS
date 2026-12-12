@@ -200,6 +200,7 @@ class _SliderCanvasStub:
         self._focused = True
         self._hovered = False
         self._dragging = True
+        self._track_items = None
         self.lines = []
         self.ovals = []
 

@@ -40,7 +40,7 @@ def test_paused_globes_are_blitted_after_a_canvas_redraw():
         _rotation_timer=_Timer(active=False),
         globe_axes=[first_axis, second_axis],
         canvas=_Canvas(),
-        _blit_globes=lambda: blit_calls.append("blit"),
+        _draw_globes=lambda axes: blit_calls.append("blit"),
     )
 
     MainWindow._cache_globe_backgrounds(window, SimpleNamespace(renderer=canvas.get_renderer()))
